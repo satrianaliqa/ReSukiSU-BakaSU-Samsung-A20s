@@ -62,6 +62,8 @@ jobs:
             e3292239f3b8384cc52bdc6f23995d643271a7ce
           git -C KernelSU-Next apply --unidiff-zero \
             "${GITHUB_WORKSPACE}/patches/kernelsu-linux49-compat.patch"
+          git -C KernelSU-Next apply --unidiff-zero \
+            "${GITHUB_WORKSPACE}/patches/kernelsu-susfs-v1.5.5.patch"
           ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
           bash ci/check-kernel-source.sh
 
@@ -81,6 +83,7 @@ jobs:
         run: |
           bash ci/check-kernel-image.sh out/Image.gz-dtb
           test -s out/drivers/kernelsu/built-in.o
+          test -s out/fs/susfs.o
           test -s out/drivers/net/wireguard/wireguard.o
           test -s out/drivers/net/wireless/cnss_genl/built-in.o
           test -s out/drivers/block/zram/zram.o

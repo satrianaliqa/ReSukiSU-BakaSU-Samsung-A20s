@@ -947,6 +947,189 @@ out:
 }
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_SU
 
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+extern void susfs_run_try_umount_for_current_mnt_ns(void);
+#endif
+
+/* Handle SUSFS v1.5.5 prctl commands from root userspace (ksu_susfs) */
+bool susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
+			unsigned long arg4, unsigned long arg5, long *ret)
+{
+	int error = -EINVAL;
+	bool handled = true;
+
+	if (option != 0xDEADBEEF || current_uid().val != 0)
+		return false;
+
+	switch (arg2) {
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	case CMD_SUSFS_ADD_SUS_PATH:
+		if (!arg3)
+			break;
+		error = susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3);
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	case CMD_SUSFS_ADD_SUS_MOUNT:
+		if (!arg3)
+			break;
+		error = susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3);
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	case CMD_SUSFS_ADD_SUS_KSTAT:
+	case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY:
+		if (!arg3)
+			break;
+		error = susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);
+		break;
+	case CMD_SUSFS_UPDATE_SUS_KSTAT:
+		if (!arg3)
+			break;
+		error = susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+	case CMD_SUSFS_ADD_TRY_UMOUNT:
+		if (!arg3)
+			break;
+		error = susfs_add_try_umount((struct st_susfs_try_umount __user *)arg3);
+		break;
+	case CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_MNT_NS:
+		susfs_run_try_umount_for_current_mnt_ns();
+		error = 0;
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	case CMD_SUSFS_SET_UNAME:
+		if (!arg3)
+			break;
+		error = susfs_set_uname((struct st_susfs_uname __user *)arg3);
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+	case CMD_SUSFS_ENABLE_LOG:
+		susfs_set_log(arg3 ? true : false);
+		error = 0;
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+	case CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG:
+		if (!arg3)
+			break;
+		error = susfs_set_cmdline_or_bootconfig((char __user *)arg3);
+		break;
+#endif
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+	case CMD_SUSFS_ADD_OPEN_REDIRECT:
+		if (!arg3)
+			break;
+		error = susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3);
+		break;
+#endif
+	case CMD_SUSFS_SHOW_VERSION:
+		if (!arg3)
+			break;
+		error = copy_to_user((void __user *)arg3, SUSFS_VERSION,
+				     strlen(SUSFS_VERSION) + 1) ? -EFAULT : 0;
+		break;
+	case CMD_SUSFS_SHOW_VARIANT:
+		if (!arg3)
+			break;
+		error = copy_to_user((void __user *)arg3, SUSFS_VARIANT,
+				     strlen(SUSFS_VARIANT) + 1) ? -EFAULT : 0;
+		break;
+	case CMD_SUSFS_SHOW_ENABLED_FEATURES: {
+		char *buf;
+		int len = 0;
+		size_t copy_len;
+
+		if (!arg3)
+			break;
+		buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
+		if (!buf) {
+			error = -ENOMEM;
+			break;
+		}
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SUS_PATH\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SUS_MOUNT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SUS_KSTAT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SUS_OVERLAYFS\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_TRY_UMOUNT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SPOOF_UNAME\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_ENABLE_LOG\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_OPEN_REDIRECT\n");
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_SU
+		len += scnprintf(buf + len, PAGE_SIZE - len, "CONFIG_KSU_SUSFS_SUS_SU\n");
+#endif
+		copy_len = arg4 ? min_t(size_t, (size_t)len + 1, (size_t)arg4) : (size_t)len + 1;
+		error = copy_to_user((void __user *)arg3, buf, copy_len) ? -EFAULT : 0;
+		kfree(buf);
+		break;
+	}
+	case CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE: {
+#ifdef CONFIG_KSU_SUSFS_SUS_SU
+		int mode = susfs_get_sus_su_working_mode();
+#else
+		int mode = SUS_SU_DISABLED;
+#endif
+		if (!arg3)
+			break;
+		error = copy_to_user((void __user *)arg3, &mode, sizeof(mode)) ? -EFAULT : 0;
+		break;
+	}
+	case CMD_SUSFS_IS_SUS_SU_READY: {
+		bool ready = false;
+		if (!arg3)
+			break;
+		error = copy_to_user((void __user *)arg3, &ready, sizeof(ready)) ? -EFAULT : 0;
+		break;
+	}
+	default:
+		handled = false;
+		break;
+	}
+
+	if (handled && arg5) {
+		if (copy_to_user((void __user *)arg5, &error, sizeof(error)))
+			SUSFS_LOGE("copy_to_user() failed for arg5\n");
+	}
+	if (handled)
+		*ret = 0;
+	return handled;
+}
+
 /* susfs_init */
 void susfs_init(void) {
 	spin_lock_init(&susfs_spin_lock);
