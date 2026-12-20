@@ -1351,27 +1351,32 @@ static DEVICE_ATTR(rear_flash, 0664, show_rear_flash, store_rear_flash);
 
 int samsung_flash_level_node_create(void)
 {
-        int32_t rc = 0;
-        struct device *level_device;
+	int32_t rc = 0;
+	struct device *level_device;
 
-        level_class = class_create(THIS_MODULE, "camera");
-                pr_err("kzalloc for tp_gesture_device failed!\n");
-        level_device = kzalloc(sizeof(struct device), GFP_KERNEL);
+	level_class = class_create(THIS_MODULE, "camera");
+	if (IS_ERR(level_class)) {
+		pr_err("class_create for camera failed!\n");
+		return PTR_ERR(level_class);
+	}
 
-        if (!level_device) {
-                pr_err("kzalloc for tp_gesture_device failed!\n");
-        }
+	level_device = device_create(level_class, NULL, 0, NULL, "flash");
+	if (IS_ERR(level_device)) {
+		rc = PTR_ERR(level_device);
+		pr_err("device_create for flash failed!\n");
+		class_destroy(level_class);
+		level_class = NULL;
+		return rc;
+	}
 
-        level_device = device_create(level_class, NULL, 0, NULL, "flash");
-        if (rc){
-                pr_err("device_register for tp_gesture failed!\n");
-        }
-        rc = device_create_file(level_device, &dev_attr_rear_flash);
-        if (rc < 0){
-                pr_err("failed: dual camera sys");
-                kfree(level_device);//bug 621311,jiaozhibin.wt,add,2021/01/19,86117 project for fix resource leak
-        }
-        return rc;
+	rc = device_create_file(level_device, &dev_attr_rear_flash);
+	if (rc < 0) {
+		pr_err("failed: dual camera sys\n");
+		device_destroy(level_class, 0);
+		class_destroy(level_class);
+		level_class = NULL;
+	}
+	return rc;
 }
 #endif
 //--bug 600732,jiaozhibin.wt,modify,2020/12/21,86117 project for add flash node

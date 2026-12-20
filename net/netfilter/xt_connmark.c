@@ -73,22 +73,22 @@ static unsigned int knoxvpn_uidpid(struct sk_buff *skb, u_int32_t newmark)
 	if (skb != NULL) {
 		knox_shinfo = skb_shinfo(skb);
 	} else {
-		pr_err("KNOX: NULL SKB - no KNOX processing");
+		pr_debug("KNOX: NULL SKB - no KNOX processing\n");
 		return -1;
 	}
 
 	if (skb->sk == NULL) {
-		pr_err("KNOX: skb->sk value is null");
+		pr_debug("KNOX: skb->sk value is null\n");
 		return -1;
 	}
 
 	if (knox_shinfo == NULL) {
-		pr_err("KNOX: knox_shinfo is null");
+		pr_debug("KNOX: knox_shinfo is null\n");
 		return -1;
 	}
 
 	if (newmark < META_MARK_BASE_LOWER || newmark > META_MARK_BASE_UPPER) {
-		pr_err("KNOX: The mark is out of range");
+		pr_debug("KNOX: The mark is out of range\n");
 		return -1;
 	} else {
 		knox_shinfo->uid = skb->sk->knox_uid;
