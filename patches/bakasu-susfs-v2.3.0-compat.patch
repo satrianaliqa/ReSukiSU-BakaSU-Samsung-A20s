@@ -329,10 +329,19 @@ index 53da0ac..5287141 100644
  }
  
 diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
-index e9ef4a7..9a90db9 100644
+index e9ef4a7..c19554b 100644
 --- a/kernel/selinux/sepolicy.c
 +++ b/kernel/selinux/sepolicy.c
-@@ -353,9 +353,6 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
+@@ -20,8 +20,6 @@
+ #include "compat/kernel_compat.h" // Add check Huawei Device
+ 
+ #ifdef CONFIG_KSU_SUSFS
+-extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);
+-extern int susfs_add_sus_type(const char *secctx, u32 type_value);
+ #endif // #ifdef CONFIG_KSU_SUSFS
+ 
+ #define KSU_SUPPORT_ADD_TYPE
+@@ -353,9 +351,6 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
                  return false;
          }
  
@@ -342,7 +351,7 @@ index e9ef4a7..9a90db9 100644
  
          if (invert) {
              if (perm)
-@@ -780,9 +777,6 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+@@ -780,9 +775,6 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
          ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
      }
  
@@ -352,7 +361,7 @@ index e9ef4a7..9a90db9 100644
      return true;
  
      // safe? because only huawei do this fucking things
-@@ -891,7 +885,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+@@ -891,7 +883,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
              flex_array_put_ptr(new_type_val_to_struct, j, old_elem, GFP_KERNEL | __GFP_ZERO);
      }
  
