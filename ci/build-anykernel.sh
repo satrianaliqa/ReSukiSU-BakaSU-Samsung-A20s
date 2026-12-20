@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${1:-${ROOT_DIR}/out/Image.gz-dtb}"
 CONFIG="${2:-${ROOT_DIR}/out/.config}"
 OUT_DIR="${3:-${ROOT_DIR}/out}"
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 AK3_COMMIT="41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
 
 if [[ ! -s "${IMAGE}" ]]; then
