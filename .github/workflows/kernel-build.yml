@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential cpio flex git libelf-dev libssl-dev \
-            libtinfo5 python-is-python3 python3 shellcheck
+            libtinfo5 python-is-python3 python3 shellcheck unzip zip
 
       - name: Cache pinned LLVM and GCC toolchains
         id: toolchain-cache
@@ -68,9 +68,11 @@ jobs:
       - name: Validate build scripts
         run: |
           bash -n build_kernel.sh ci/check-kernel-config.sh \
-            ci/check-kernel-source.sh ci/check-kernel-image.sh
+            ci/check-kernel-source.sh ci/check-kernel-image.sh \
+            ci/build-anykernel.sh anykernel/anykernel.sh
           shellcheck build_kernel.sh ci/check-kernel-config.sh \
-            ci/check-kernel-source.sh ci/check-kernel-image.sh
+            ci/check-kernel-source.sh ci/check-kernel-image.sh \
+            ci/build-anykernel.sh
 
       - name: Configure and compile kernel
         env:
@@ -91,12 +93,16 @@ jobs:
           test -s out/System.map
           file out/Image.gz-dtb
 
+      - name: Package AnyKernel3 flashable zip
+        run: bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
+
       - name: Upload kernel build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: a20s-kernel-${{ github.sha }}
           if-no-files-found: error
           path: |
+            out/A20s-*.zip
             out/Image.gz-dtb
             out/.config
             out/System.map
