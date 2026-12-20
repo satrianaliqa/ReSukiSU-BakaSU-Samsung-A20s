@@ -1335,7 +1335,8 @@ bypass_orig_flow:
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	// If caller process is zygote and not doing unshare, so we just reorder the mnt_id
-	if (likely(is_current_zygote_domain) && !(flag & CL_ZYGOTE_COPY_MNT_NS)) {
+	if (likely(is_current_zygote_domain) && !(flag & CL_ZYGOTE_COPY_MNT_NS) &&
+	    mnt->mnt_id < DEFAULT_SUS_MNT_ID) {
 		mnt->mnt.susfs_mnt_id_backup = mnt->mnt_id;
 		mnt->mnt_id = current->susfs_last_fake_mnt_id++;
 	}
@@ -3913,14 +3914,18 @@ void susfs_run_try_umount_for_current_mnt_ns(void) {
 	struct mnt_namespace *mnt_ns;
 
 	mnt_ns = current->nsproxy->mnt_ns;
+	if (!mnt_ns)
+		return;
 	// Lock the namespace
 	namespace_lock();
+	lock_mount_hash();
 	list_for_each_entry(mnt, &mnt_ns->list, mnt_list) {
 		// Change the sus mount to be private
 		if (mnt->mnt_id >= DEFAULT_SUS_MNT_ID) {
 			change_mnt_propagation(mnt, MS_PRIVATE);
 		}
 	}
+	unlock_mount_hash();
 	// Unlock the namespace
 	namespace_unlock();
 	susfs_try_umount_all(current_uid().val);

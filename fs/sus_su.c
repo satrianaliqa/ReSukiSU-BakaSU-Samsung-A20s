@@ -5,6 +5,7 @@
 #include <linux/cdev.h>
 #include <linux/random.h>
 #include <linux/cred.h>
+#include <linux/mutex.h>
 #include <linux/sus_su.h>
 
 #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
@@ -21,7 +22,7 @@ extern bool susfs_is_log_enabled __read_mostly;
 
 static int cur_maj_dev_num = -1;
 static char fifo_buffer[FIFO_SIZE];
-static struct cdev sus_su_cdev;
+static DEFINE_MUTEX(sus_su_mutex);
 static const char *sus_su_token = "!@#$SU_IS_SUS$#@!-pRE6W9BKXrJr1hEKyvDq0CvWziVKbatT8yzq06fhtrEGky2tVS7Q2QTjhtMfVMGV";
 static char rand_drv_path[MAX_DRV_NAME+1] = "/dev/";
 static bool is_sus_su_enabled_before = false;
@@ -59,26 +60,34 @@ static ssize_t fifo_read(struct file *file, char __user *buf, size_t len, loff_t
 }
 
 static ssize_t fifo_write(struct file *file, const char __user *buf, size_t len, loff_t *offset) {
-    int sus_su_token_len = strlen(sus_su_token);
+    size_t sus_su_token_len = strlen(sus_su_token);
 
     if (!susfs_is_allow_su()) {
         SUSFS_LOGE("root is not allowed for uid: '%d', pid: '%d'\n", current_uid().val, current->pid);
-        return 0;
+        return -EPERM;
     }
 
-    if (copy_from_user(fifo_buffer, buf, sus_su_token_len+1)) {
+    if (len < sus_su_token_len + 1 || sus_su_token_len + 1 > FIFO_SIZE) {
+        return -EINVAL;
+    }
+
+    mutex_lock(&sus_su_mutex);
+    if (copy_from_user(fifo_buffer, buf, sus_su_token_len + 1)) {
+        memset(fifo_buffer, 0, FIFO_SIZE);
+        mutex_unlock(&sus_su_mutex);
         SUSFS_LOGE("copy_from_user() failed, uid: '%d', pid: '%d'\n", current_uid().val, current->pid);
-        return 0;
+        return -EFAULT;
     }
 
-    if (!memcmp(fifo_buffer, sus_su_token, sus_su_token_len+1)) {
+    if (!memcmp(fifo_buffer, sus_su_token, sus_su_token_len + 1)) {
         SUSFS_LOGI("granting root access for uid: '%d', pid: '%d'\n", current_uid().val, current->pid);
         ksu_escape_to_root();
     } else {
         SUSFS_LOGI("wrong token! deny root access for uid: '%d', pid: '%d'\n", current_uid().val, current->pid);
     }
     memset(fifo_buffer, 0, FIFO_SIZE);
-    return 0;
+    mutex_unlock(&sus_su_mutex);
+    return len;
 }
 
 static struct file_operations fops = {
@@ -107,14 +116,7 @@ int sus_su_fifo_init(int *maj_dev_num, char *drv_path) {
         return -1;
     }
 
-    cdev_init(&sus_su_cdev, &fops);
-    if (cdev_add(&sus_su_cdev, MKDEV(cur_maj_dev_num, 0), 1) < 0) {
-        unregister_chrdev(cur_maj_dev_num, rand_drv_path+5);
-        SUSFS_LOGE("Failed to add cdev\n");
-        return -1;
-    }
-
-    strncpy(drv_path, rand_drv_path, strlen(rand_drv_path));
+    memcpy(drv_path, rand_drv_path, strlen(rand_drv_path) + 1);
     *maj_dev_num = cur_maj_dev_num;
     SUSFS_LOGI("'%s' registered with major device number %d\n", rand_drv_path, cur_maj_dev_num);
     
@@ -130,11 +132,10 @@ int sus_su_fifo_exit(int *maj_dev_num, char *drv_path) {
         return 0;
     }
 
-    cdev_del(&sus_su_cdev);
     unregister_chrdev(cur_maj_dev_num, rand_drv_path+5);
     cur_maj_dev_num = -1;
     *maj_dev_num = cur_maj_dev_num;
-    strncpy(drv_path, rand_drv_path, strlen(rand_drv_path));
+    memcpy(drv_path, rand_drv_path, strlen(rand_drv_path) + 1);
     SUSFS_LOGI("'%s' unregistered\n", rand_drv_path);
     return 0;
 }

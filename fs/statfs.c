@@ -116,7 +116,7 @@ retry:
 	 * - Anyway we just cannot use the retrieved f_flags from ovl_getattr() of overlayfs,
 	 *   we need to run one more check for user_statfs() and fd_statfs() by ourselves.
 	 */
-	if (unlikely((st->f_flags & ST_RDONLY) && (st->f_flags & ST_RELATIME))) {
+	if (!error && unlikely((st->f_flags & ST_RDONLY) && (st->f_flags & ST_RELATIME))) {
 		st->f_flags &= ~ST_RELATIME;
 		st->f_flags |= ST_NOATIME;
 	}
@@ -133,7 +133,7 @@ int fd_statfs(int fd, struct kstatfs *st)
 		fdput(f);
 	}
 #ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS
-	if (unlikely((st->f_flags & ST_RDONLY) && (st->f_flags & ST_RELATIME))) {
+	if (!error && unlikely((st->f_flags & ST_RDONLY) && (st->f_flags & ST_RELATIME))) {
 		st->f_flags &= ~ST_RELATIME;
 		st->f_flags |= ST_NOATIME;
 	}
@@ -260,6 +260,7 @@ int vfs_ustat(dev_t dev, struct kstatfs *sbuf)
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	if (unlikely(s->s_root->d_inode->i_state & INODE_STATE_SUS_MOUNT)) {
+		drop_super(s);
 		return -EINVAL;
 	}
 #endif
