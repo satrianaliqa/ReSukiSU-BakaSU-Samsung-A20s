@@ -6,6 +6,8 @@
 #include <linux/utsname.h>
 #include <linux/hashtable.h>
 #include <linux/path.h>
+#include <linux/err.h>
+#include <linux/fs.h>
 #include <linux/susfs_def.h>
 #include <linux/statfs.h>
 
@@ -19,8 +21,12 @@
 /*********/
 /* MACRO */
 /*********/
-#define getname_safe(name) (name == NULL ? ERR_PTR(-EINVAL) : getname(name))
-#define putname_safe(name) (IS_ERR(name) ? NULL : putname(name))
+#define getname_safe(name) ((name) == NULL ? ERR_PTR(-EINVAL) : getname(name))
+static inline void putname_safe(struct filename *name)
+{
+	if (!IS_ERR_OR_NULL(name))
+		putname(name);
+}
 
 /********/
 /* ENUM */
@@ -68,7 +74,7 @@ struct st_susfs_hide_sus_mnts_for_non_su_procs {
 #define KSTAT_SPOOF_ATIME_TV_NSEC (1 << 5)
 #define KSTAT_SPOOF_MTIME_TV_SEC (1 << 6)
 #define KSTAT_SPOOF_MTIME_TV_NSEC (1 << 7)
-#define KSTAT_SPOOF_CTIME_TV_SEC (1 < 8)
+#define KSTAT_SPOOF_CTIME_TV_SEC (1 << 8)
 #define KSTAT_SPOOF_CTIME_TV_NSEC (1 << 9)
 #define KSTAT_SPOOF_BLOCKS (1 << 10)
 #define KSTAT_SPOOF_BLKSIZE (1 << 11)

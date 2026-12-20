@@ -145,17 +145,23 @@ static inline void susfs_clear_current_proc_no_su(void) {
 	clear_thread_flag(TIF_PROC_NO_SU);
 }
 
-#define SUSFS_IS_INODE_SUS_MAP(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags)) && \
-		susfs_is_current_proc_umounted_app()
+#define SUSFS_IS_INODE_SUS_MAP(inode) ({ \
+	const struct inode *__susfs_inode = (inode); \
+	__susfs_inode && __susfs_inode->i_mapping && \
+	unlikely(test_bit(AS_FLAGS_SUS_MAP, &__susfs_inode->i_mapping->flags)) && \
+	susfs_is_current_proc_umounted_app(); \
+})
 
-#define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags))
+#define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) ({ \
+	const struct inode *__susfs_inode = (inode); \
+	__susfs_inode && __susfs_inode->i_mapping && \
+	unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &__susfs_inode->i_mapping->flags)); \
+})
 
-#define SUSFS_IS_INODE_OPEN_REDIRECT(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags)) && \
-		susfs_is_current_proc_umounted_app()
+#define SUSFS_IS_INODE_OPEN_REDIRECT(inode) ({ \
+	const struct inode *__susfs_inode = (inode); \
+	__susfs_inode && __susfs_inode->i_mapping && \
+	unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &__susfs_inode->i_mapping->flags)) && \
+	susfs_is_current_proc_umounted_app(); \
+})
 #endif // #ifndef KSU_SUSFS_DEF_H
