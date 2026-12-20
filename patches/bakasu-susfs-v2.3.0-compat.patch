@@ -1,0 +1,387 @@
+diff --git a/kernel/feature/selinux_hide/selinux_hide.c b/kernel/feature/selinux_hide/selinux_hide.c
+index aa90197..b37d9cd 100644
+--- a/kernel/feature/selinux_hide/selinux_hide.c
++++ b/kernel/feature/selinux_hide/selinux_hide.c
+@@ -194,11 +194,13 @@ void __exit ksu_selinux_hide_exit()
+     }
+     mutex_unlock(&selinux_hide_mutex);
+     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
+-    mutex_lock(ksu_selinux_status_lock);
+-    if (fake_status)
+-        __free_page(fake_status);
+-    fake_status = NULL;
+-    mutex_unlock(ksu_selinux_status_lock);
++    if (ksu_selinux_status_lock) {
++        mutex_lock(ksu_selinux_status_lock);
++        if (fake_status)
++            __free_page(fake_status);
++        fake_status = NULL;
++        mutex_unlock(ksu_selinux_status_lock);
++    }
+ }
+ 
+ void ksu_selinux_hide_drop_backup_if_unused()
+@@ -254,6 +256,11 @@ __maybe_static void initialize_fake_status()
+     ksu_selinux_status_lock = &selinux_status_lock;
+ #endif
+ 
++    if (!ksu_selinux_status_lock) {
++        pr_warn("initialize_fake_status: selinux_status_lock not found\n");
++        return;
++    }
++
+     mutex_lock(ksu_selinux_status_lock);
+     if (fake_status)
+         goto out;
+@@ -267,7 +274,8 @@ __maybe_static void initialize_fake_status()
+     // because some compiler add suffix for that
+     // e.g:
+     // 0000000000000000 b selinux_status_page.llvm.9985633631847037644
+-    struct page *selinux_status_page = *((struct page **)ksu_resolve_symbol_for_functable_hook("selinux_status_page"));
++    struct page **status_page_ptr = (struct page **)ksu_resolve_symbol_for_functable_hook("selinux_status_page");
++    struct page *selinux_status_page = status_page_ptr ? *status_page_ptr : NULL;
+ #else
+     extern struct page *selinux_status_page;
+ #endif
+diff --git a/kernel/feature/selinux_hide/selinux_hide_auto.c b/kernel/feature/selinux_hide/selinux_hide_auto.c
+index 5ee0c69..dbc79bd 100644
+--- a/kernel/feature/selinux_hide/selinux_hide_auto.c
++++ b/kernel/feature/selinux_hide/selinux_hide_auto.c
+@@ -129,7 +129,7 @@ static void (*audit_log_n_untrustedstring_fn)(struct audit_buffer *ab, const cha
+                                             u16 tclass, u32 permissions, const char *reason) = ksu_security_dump_masked_av;
+     static void (*context_struct_compute_av_fn)(struct policydb *policydb, struct context *scontext,
+                                                 struct context *tcontext, u16 tclass, struct av_decision *avd,
+-                                                struct extended_perms *xperms) = ksu_context_struct_compute_av_fn;
++                                                struct extended_perms *xperms) = NULL;
+ #endif
+ // clang-format on
+ 
+@@ -374,6 +374,11 @@ int __nocfi ksu_handle_selinux_setprocattr(struct task_struct *p, char *name, vo
+         goto call_orig;
+     }
+ 
++#if !(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0) || defined(KSU_COMPAT_SETPROCATTR_USE_NEW_PROTOTYPE))
++    if (current != p)
++        return -EACCES;
++#endif
++
+     struct ksu_task_security_struct *tsec;
+     struct cred *new;
+     u32 mysid = current_sid(), sid = 0, ptsid;
+@@ -515,9 +520,9 @@ int __nocfi ksu_handle_selinux_inode_setxattr(struct dentry *dentry, const char
+         return PTR_ERR(isec);
+     // Match backing_inode_security: keep old label if reload fails
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0) || defined(KSU_COMPAT_HAS_ISEC_LABEL_INITIALIZED)
+-    if (isec->initialized == LABEL_INITIALIZED)
++    if (isec->initialized != LABEL_INITIALIZED)
+ #else
+-    if (isec->initialized)
++    if (!isec->initialized)
+ #endif
+         inode_doinit_with_dentry_fn(inode, dentry);
+ 
+@@ -1638,7 +1643,7 @@ static void __nocfi type_attribute_bounds_av(struct policydb *policydb, struct c
+     }
+ 
+     if (context_struct_compute_av_fn) {
+-        context_struct_compute_av_fn(policydb, scontext, tcontext, tclass, avd, NULL);
++        context_struct_compute_av_fn(policydb, &lo_scontext, tcontextp, tclass, &lo_avd, NULL);
+     } else {
+         ksu_context_struct_compute_av_fallback(policydb, &lo_scontext, tcontextp, tclass, &lo_avd, NULL);
+     }
+diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
+index 8159d66..d4c7e96 100644
+--- a/kernel/feature/sucompat.c
++++ b/kernel/feature/sucompat.c
+@@ -372,7 +372,7 @@ static inline int do_ksu_handle_execveat_sucompat(int *fd, const char *filename,
+ // fd, filename, argv, envp, flags and retval were NOT provided in bprm_committed_creds (KSU_COMPAT_NO_POST_EXECVE_HOOK)!
+ int ksu_handle_post_execve_common(int *fd, const char **filename, void *argv, void *envp, int *flags, int *retval)
+ {
+-    if (likely(!test_thread_flag(TIF_PROC_IN_KSU_EXECVE))) {
++    if (likely(!test_and_clear_thread_flag(TIF_PROC_IN_KSU_EXECVE))) {
+         return -EINVAL;
+     }
+ #ifndef KSU_COMPAT_HAS_SUSFS_INSTALL_SU_FD_DIRECT_CALL
+diff --git a/kernel/infra/file_wrapper.c b/kernel/infra/file_wrapper.c
+index 1385842..fa8b1c7 100644
+--- a/kernel/infra/file_wrapper.c
++++ b/kernel/infra/file_wrapper.c
+@@ -5,6 +5,7 @@
+ #include <linux/aio.h> // kernel 3.18
+ #include <linux/capability.h>
+ #include <linux/cred.h>
++#include <linux/dcache.h>
+ #include <linux/err.h>
+ #include <linux/file.h>
+ #include <linux/module.h>
+@@ -512,11 +513,9 @@ static const struct dentry_operations ksu_file_wrapper_d_ops = { .d_dname = ksu_
+ #define ksu_anon_inode_create_getfile_compat anon_inode_create_getfile
+ #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+ #define ksu_anon_inode_create_getfile_compat anon_inode_getfile_secure
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+-// There is no anon_inode_create_getfile in 4.19, but it's not difficult to implement it.
+-// https://cs.android.com/android/kernel/superproject/+/common-android12-5.10:common/fs/anon_inodes.c;l=58-125;drc=0d34ce8aa78e38affbb501690bcabec4df88620e
+-
+-// Borrow kernel's anon_inode_mnt, so that we don't need to mount one by ourselves.
++#else // KERNEL_VERSION < 5.16 (including < 4.19)
++// Borrow kernel's anon_inode_mnt so we always allocate a private inode
++// and never mutate the global shared anon_inode_inode singleton on < 4.19.
+ static struct vfsmount *anon_inode_mnt __read_mostly;
+ 
+ static struct inode *ksu_anon_inode_make_secure_inode(const char *name, const struct inode *context_inode)
+@@ -560,12 +559,36 @@ static struct file *ksu_anon_inode_create_getfile_compat(const char *name, const
+         goto err;
+     }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+     file = alloc_file_pseudo(inode, anon_inode_mnt, name, flags & (O_ACCMODE | O_NONBLOCK), fops);
+     if (IS_ERR(file))
+         goto err_iput;
++#else
++    {
++        struct qstr this;
++        struct path path;
++
++        this.name = name;
++        this.len = strlen(name);
++        this.hash = 0;
++        path.dentry = d_alloc_pseudo(anon_inode_mnt->mnt_sb, &this);
++        if (!path.dentry) {
++            file = ERR_PTR(-ENOMEM);
++            goto err_iput;
++        }
++        path.mnt = mntget(anon_inode_mnt);
++        d_instantiate(path.dentry, inode);
++
++        file = alloc_file(&path, OPEN_FMODE(flags), fops);
++        if (IS_ERR(file)) {
++            path_put(&path);
++            goto err;
++        }
++        file->f_flags = flags & (O_ACCMODE | O_NONBLOCK);
++    }
++#endif
+ 
+     file->f_mapping = inode->i_mapping;
+-
+     file->private_data = priv;
+ 
+     return file;
+@@ -576,12 +599,6 @@ err:
+     module_put(fops->owner);
+     return file;
+ }
+-#else // KERNEL_VERSION < 4.19
+-struct file *ksu_anon_inode_create_getfile_compat(const char *name, const struct file_operations *fops, void *priv,
+-                                                  int flags, const struct inode *context_inode)
+-{
+-    return anon_inode_getfile(name, fops, priv, flags);
+-}
+ #endif
+ 
+ int ksu_install_file_wrapper(int fd)
+@@ -676,7 +693,7 @@ done:
+ 
+ void __init ksu_file_wrapper_init(void)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
+     static const struct file_operations tmp = { .owner = THIS_MODULE };
+     struct file *dummy = anon_inode_getfile("dummy", &tmp, NULL, 0);
+     if (IS_ERR(dummy)) {
+diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
+index 200b435..27fb16d 100644
+--- a/kernel/manager/throne_tracker.c
++++ b/kernel/manager/throne_tracker.c
+@@ -393,10 +393,6 @@ out:
+     // Refresh after tracking completes, including deferred scans.
+     susfs_parse_priority_app_strings();
+ #endif
+-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+-    // Renew the sus path uid bitmap filter
+-    susfs_parse_sus_path_app_strings();
+-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+ }
+ 
+ void track_throne(unsigned int flags)
+diff --git a/kernel/policy/app_profile.c b/kernel/policy/app_profile.c
+index 04e80ef..37dbab1 100644
+--- a/kernel/policy/app_profile.c
++++ b/kernel/policy/app_profile.c
+@@ -232,7 +232,7 @@ int escape_with_root_profile(void)
+     // setup capabilities
+     // we need CAP_DAC_READ_SEARCH becuase `/data/adb/ksud` is not accessible for non root process
+     // we add it here but don't add it to cap_inhertiable, it would be dropped automaticly after exec!
+-    u64 cap_for_ksud = profile->capabilities.effective | CAP_DAC_READ_SEARCH;
++    u64 cap_for_ksud = profile->capabilities.effective | (1ULL << CAP_DAC_READ_SEARCH);
+     memcpy(&cred->cap_effective, &cap_for_ksud, sizeof(cred->cap_effective));
+     memcpy(&cred->cap_permitted, &profile->capabilities.effective, sizeof(cred->cap_permitted));
+     memcpy(&cred->cap_bset, &profile->capabilities.effective, sizeof(cred->cap_bset));
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index 53da0ac..5287141 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -200,6 +200,10 @@ void apply_kernelsu_rules()
+     struct policydb *oldpolicydb, *newpolicydb, *tmpdb;
+ 
+     oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
++    if (!oldpolicydb) {
++        pr_err("apply_kernelsu_rules: OOM allocating policydb buffer\n");
++        return;
++    }
+     newpolicydb = oldpolicydb + 1;
+     db = newpolicydb;
+ 
+@@ -208,32 +212,34 @@ void apply_kernelsu_rules()
+     ksu_lock_sel_mutex_legacy();
+ 
+ retry:
+-    len = ksu_dup_policydb(policydb_ptr, backup_policydb);
+-    pr_info("len of ksu_dup_policydb (backup_db) output: %d", len);
+-    if (len < 0) {
+-        pr_err("failed to dup policydb");
+-        kfree(backup_policydb);
+-        backup_policydb = NULL;
+-        backup_sidtab = NULL;
+-    } else {
+-        backup_sidtab = kzalloc(sizeof(*backup_sidtab), GFP_KERNEL);
+-        if (!backup_sidtab) {
+-            pr_err("failed to alloc backup sidtab\n");
+-            ksu_destroy_policydb(backup_policydb);
++    if (backup_policydb && !backup_sidtab) {
++        len = ksu_dup_policydb(policydb_ptr, backup_policydb);
++        pr_info("len of ksu_dup_policydb (backup_db) output: %d", len);
++        if (len < 0) {
++            pr_err("failed to dup policydb");
+             kfree(backup_policydb);
+             backup_policydb = NULL;
+             backup_sidtab = NULL;
+         } else {
+-            int ret = policydb_load_isids(backup_policydb, backup_sidtab);
+-            if (ret) {
+-                pr_err("failed to load isids for backup sepolicy: %d!\n", ret);
+-                kfree(backup_sidtab);
++            backup_sidtab = kzalloc(sizeof(*backup_sidtab), GFP_KERNEL);
++            if (!backup_sidtab) {
++                pr_err("failed to alloc backup sidtab\n");
+                 ksu_destroy_policydb(backup_policydb);
+                 kfree(backup_policydb);
+                 backup_policydb = NULL;
+                 backup_sidtab = NULL;
+             } else {
+-                pr_info("backup sepolicy success!\n");
++                int ret = policydb_load_isids(backup_policydb, backup_sidtab);
++                if (ret) {
++                    pr_err("failed to load isids for backup sepolicy: %d!\n", ret);
++                    kfree(backup_sidtab);
++                    ksu_destroy_policydb(backup_policydb);
++                    kfree(backup_policydb);
++                    backup_policydb = NULL;
++                    backup_sidtab = NULL;
++                } else {
++                    pr_info("backup sepolicy success!\n");
++                }
+             }
+         }
+     }
+@@ -720,6 +726,10 @@ retry:
+     struct policydb *oldpolicydb, *newpolicydb, *tmpdb;
+ 
+     oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
++    if (!oldpolicydb) {
++        ret = -ENOMEM;
++        goto out_free;
++    }
+     newpolicydb = oldpolicydb + 1;
+     db = newpolicydb;
+ 
+@@ -736,7 +746,7 @@ retry:
+     if (len < 0) {
+         kfree(oldpolicydb);
+         ret = len;
+-        goto out_free;
++        goto out_unlock;
+     }
+ #endif
+ 
+@@ -852,12 +862,11 @@ out_unlock:
+ 
+     /* Free buffer */
+     kfree(oldpolicydb);
++out_unlock:
++    ksu_unlock_sel_mutex_legacy();
+ #endif
+ out_free:
+     vfree(payload);
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) && !defined(KSU_COMPAT_HAS_POLICY_MUTEX)
+-    ksu_unlock_sel_mutex_legacy();
+-#endif
+ 
+     return ret;
+ 
+@@ -865,7 +874,7 @@ out_free:
+ out_drop_new_policy:
+     ksu_destroy_policydb(newpolicydb);
+     kfree(oldpolicydb);
+-    goto out_free;
++    goto out_unlock;
+ #endif
+ }
+ 
+diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
+index e9ef4a7..c19554b 100644
+--- a/kernel/selinux/sepolicy.c
++++ b/kernel/selinux/sepolicy.c
+@@ -20,8 +20,6 @@
+ #include "compat/kernel_compat.h" // Add check Huawei Device
+ 
+ #ifdef CONFIG_KSU_SUSFS
+-extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);
+-extern int susfs_add_sus_type(const char *secctx, u32 type_value);
+ #endif // #ifdef CONFIG_KSU_SUSFS
+ 
+ #define KSU_SUPPORT_ADD_TYPE
+@@ -353,9 +351,6 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
+                 return false;
+         }
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-        susfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);
+-#endif // #ifdef CONFIG_KSU_SUSFS
+ 
+         if (invert) {
+             if (perm)
+@@ -780,9 +775,6 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+         ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
+     }
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-    susfs_add_sus_type(type_name, type->value);
+-#endif // #ifdef CONFIG_KSU_SUSFS
+     return true;
+ 
+     // safe? because only huawei do this fucking things
+@@ -891,7 +883,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+             flex_array_put_ptr(new_type_val_to_struct, j, old_elem, GFP_KERNEL | __GFP_ZERO);
+     }
+ 
+-    for (j = 0; j < db->symtab[SYM_TYPES].nprim; j++) {
++    for (j = 0; j < db->sym_val_to_name[SYM_TYPES]->total_nr_elements; j++) {
+         old_elem = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], j);
+         if (old_elem)
+             flex_array_put_ptr(new_val_to_name_types, j, old_elem, GFP_KERNEL | __GFP_ZERO);
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index ac798e8..70d84c6 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -1124,10 +1124,6 @@ int ksu_handle_susfs_cmd(unsigned int cmd, void __user **arg)
+         susfs_add_sus_path_loop(arg);
+         return 0;
+     }
+-    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER: {
+-        susfs_set_sus_path_uid_filter(arg);
+-        return 0;
+-    }
+ #endif //#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+     case CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS: {

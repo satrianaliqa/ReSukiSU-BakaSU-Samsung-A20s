@@ -12,6 +12,10 @@ if (( image_size < 1048576 )); then
 	echo "Kernel image is unexpectedly small: ${image_size} bytes." >&2
 	exit 1
 fi
+if (( image_size > 50331648 )); then
+	echo "Kernel image exceeds 48 MiB safety limit for A20s 64 MiB boot partition: ${image_size} bytes." >&2
+	exit 1
+fi
 
 magic="$(od -An -tx1 -N2 "${IMAGE}" | tr -d '[:space:]')"
 if [[ "${magic}" != "1f8b" ]]; then
@@ -19,4 +23,17 @@ if [[ "${magic}" != "1f8b" ]]; then
 	exit 1
 fi
 
-echo "Kernel image checks passed (${image_size} bytes, gzip format)."
+python3 - "${IMAGE}" <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+
+idx = data.find(b"\xd0\x0d\xfe\xed", 2)
+if idx < 0:
+    print("Kernel image is missing appended FDT/DTB magic (d00dfeed).", file=sys.stderr)
+    sys.exit(1)
+print(f"Found appended DTB magic at offset {idx}.")
+PY
+
+echo "Kernel image checks passed (${image_size} bytes, gzip+DTB format)."
