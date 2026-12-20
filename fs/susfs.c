@@ -161,6 +161,7 @@ static void susfs_update_sus_mount_inode(char *target_pathname) {
 	if (mnt->mnt_group_id > 0 && // 0 means no peer group
 		mnt->mnt_group_id < DEFAULT_SUS_MNT_GROUP_ID) {
 		SUSFS_LOGE("skip setting SUS_MOUNT inode state for path '%s' since its source mount has a legit peer group id\n", target_pathname);
+		path_put(&p);
 		return;
 	}
 
@@ -203,10 +204,11 @@ int susfs_add_sus_mount(struct st_susfs_sus_mount* __user user_info) {
 		if (unlikely(!strcmp(cursor->info.target_pathname, info.target_pathname))) {
 			spin_lock(&susfs_spin_lock);
 			memcpy(&cursor->info, &info, sizeof(info));
-			susfs_update_sus_mount_inode(cursor->info.target_pathname);
-			SUSFS_LOGI("target_pathname: '%s', target_dev: '%lu', is successfully updated to LH_SUS_MOUNT\n",
-						cursor->info.target_pathname, cursor->info.target_dev);
 			spin_unlock(&susfs_spin_lock);
+			susfs_update_sus_mount_inode(info.target_pathname);
+			SUSFS_LOGI("Updated SUS_MOUNT: %s, dev %lu\n",
+				   info.target_pathname,
+				   info.target_dev);
 			return 0;
 		}
 	}
