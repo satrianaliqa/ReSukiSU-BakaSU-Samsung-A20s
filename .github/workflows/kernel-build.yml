@@ -1,0 +1,101 @@
+name: A20s kernel CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a20s-kernel-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel-build:
+    name: Configure and build A20s kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out kernel
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio flex git libelf-dev libssl-dev \
+            libtinfo5 python-is-python3 python3 shellcheck
+
+      - name: Cache pinned LLVM and GCC toolchains
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: a20s-toolchain-bcb3006aae23242802deb6b7410c00a8f78f64f1
+
+      - name: Fetch pinned LLVM and GCC toolchains
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none --no-checkout --depth=1 \
+            --branch toolchain \
+            https://github.com/GoRhanHee/aarch64-android-4.9_llvm-10.0.git \
+            toolchain
+          git -C toolchain sparse-checkout init --no-cone
+          git -C toolchain sparse-checkout set \
+            '/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/**' \
+            '/llvm-arm-toolchain-ship/10.0/bin/clang' \
+            '/llvm-arm-toolchain-ship/10.0/lib/clang/10.0.6/**'
+          git -C toolchain checkout --detach \
+            bcb3006aae23242802deb6b7410c00a8f78f64f1
+
+      - name: Fetch pinned KernelSU-Next
+        run: |
+          git clone --filter=blob:none \
+            https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+          git -C KernelSU-Next checkout --detach \
+            e3292239f3b8384cc52bdc6f23995d643271a7ce
+          git -C KernelSU-Next apply --unidiff-zero \
+            patches/kernelsu-linux49-compat.patch
+          ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
+          bash ci/check-kernel-source.sh
+
+      - name: Validate build scripts
+        run: |
+          bash -n build_kernel.sh ci/check-kernel-config.sh \
+            ci/check-kernel-source.sh ci/check-kernel-image.sh
+          shellcheck build_kernel.sh ci/check-kernel-config.sh \
+            ci/check-kernel-source.sh ci/check-kernel-image.sh
+
+      - name: Configure and compile kernel
+        env:
+          JOBS: 4
+        run: ./build_kernel.sh
+
+      - name: Verify build artifacts
+        run: |
+          bash ci/check-kernel-image.sh out/Image.gz-dtb
+          test -s out/drivers/kernelsu/built-in.o
+          test -s out/drivers/net/wireguard/wireguard.o
+          test -s out/drivers/net/wireless/cnss_genl/built-in.o
+          test -s out/drivers/block/zram/zram.o
+          test -s out/fs/overlayfs/built-in.o
+          test -s out/.config
+          test -s out/vmlinux
+          test -s out/System.map
+          file out/Image.gz-dtb
+
+      - name: Upload kernel build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: a20s-kernel-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            out/Image.gz-dtb
+            out/.config
+            out/System.map

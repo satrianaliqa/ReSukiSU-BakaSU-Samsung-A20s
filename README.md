@@ -1,7 +1,7 @@
 # KernelSU-Next for Samsung Galaxy A20s (SM-A207F / msm8953)
 
 [![Kernel Version](https://img.shields.io/badge/Kernel-4.9.227--perf%2B-blue.svg)](https://github.com/)
-[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-v3.2.0--legacy-success.svg)](https://github.com/KernelSU-Next/KernelSU-Next)
+[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-v3.4.0--legacy-success.svg)](https://github.com/KernelSU-Next/KernelSU-Next)
 [![SELinux](https://img.shields.io/badge/SELinux-Enforcing-brightgreen.svg)]()
 [![Target OS](https://img.shields.io/badge/Android-11%20(One%20UI)-orange.svg)]()
 [![Device](https://img.shields.io/badge/Device-Samsung%20Galaxy%20A20s-purple.svg)]()
@@ -22,7 +22,7 @@ Custom kernel for the **Samsung Galaxy A20s** (`SM-A207F` / `msm8953` / `sdm450`
 
 ## ✨ Features
 
-- **KernelSU-Next Legacy Integrated**: Built directly into the kernel source (`v3.2.0-legacy`) running in **Manual Hook Mode** for Linux 4.9.
+- **KernelSU-Next Legacy Integrated**: Uses the `v3.4.0-legacy` lineage, pinned to commit `e3292239` (versionCode `33313`, UAPI v5), running in **Manual Hook Mode** for Linux 4.9.
 - **SELinux Enforcing Supported**: Full root privilege separation under `u:r:ksu:s0` without requiring permissive mode.
 - **OverlayFS Enabled (`CONFIG_OVERLAY_FS=y`)**: Full support for systemless root modules (ZygiskNext, ZygiskKSU, etc.).
 - **Connectivity & Battery Drain Fix**: `CONFIG_CNSS_GENL=y` enabled to fix the Qualcomm `cnss-daemon` ~61% CPU spinning loop.
@@ -74,30 +74,40 @@ Custom kernel for the **Samsung Galaxy A20s** (`SM-A207F` / `msm8953` / `sdm450`
 
 ### Requirements
 - OS: Linux (Debian 12 / Ubuntu 22.04 LTS / WSL2)
-- Build Tools: `make`, `bc`, `bison`, `flex`, `cpio`, `zip`, `python3`
-- Toolchains: AArch64 GCC 4.9 & ARM32 GCC 4.9
+- Build Tools: `make`, `bc`, `bison`, `flex`, `cpio`, `python3`, `python-is-python3`, `libtinfo5`
+- Toolchains: AArch64 GCC 4.9 and Android Clang 10.0, installed under `toolchain/`
 
 ### Compilation Steps:
 
 ```bash
-# 1. Clone kernel repository & toolchains
+# 1. Clone the kernel repository
 git clone <your-kernel-repo-url> -b main kernel_a20s
 cd kernel_a20s
 
-# 2. Setup KernelSU-Next legacy driver
-curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+# 2. Setup the pinned KernelSU-Next legacy driver (versionCode 33313, UAPI v5)
+git clone https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+git -C KernelSU-Next checkout e3292239f3b8384cc52bdc6f23995d643271a7ce
+ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
 
-# 3. Export toolchain variables
-export ARCH=arm64
-export CROSS_COMPILE=/path/to/toolchains/gcc-arm64/bin/aarch64-linux-android-
-export CROSS_COMPILE_ARM32=/path/to/toolchains/gcc-arm32/bin/arm-linux-androideabi-
+# 3. Install AArch64 GCC 4.9 and Android Clang 10.0 at the paths used by build_kernel.sh
 
-# 4. Generate defconfig & compile
-make O=out a20s_eur_open_defconfig
-make -j$(nproc) O=out
+# 4. Configure and build the kernel (API level defaults to the A20s launch level, 28)
+JOBS=$(nproc) ./build_kernel.sh
 
-# Output binary will be at: out/arch/arm64/boot/Image.gz-dtb
+# Override only if you need to select another Android shipping API level
+PRODUCT_SHIPPING_API_LEVEL=30 JOBS=$(nproc) ./build_kernel.sh
 ```
+
+The build produces `out/arch/arm64/boot/Image.gz-dtb` and a copy at `out/Image.gz-dtb`.
+`PRODUCT_SHIPPING_API_LEVEL` selects the Wi-Fi regulatory database version in this
+vendor kernel; it does not set or limit the Android versions the kernel can run with.
+The default `28` matches the A20s launch release. This is still an A20s device kernel,
+not a universal kernel for arbitrary devices or SoCs.
+The CI downloads the toolchain from `GoRhanHee/aarch64-android-4.9_llvm-10.0`
+at commit `bcb3006a` and KernelSU-Next at the pin above. GitHub Actions runs on every
+push and pull request; it checks source pins, shell syntax, required defconfig options,
+compiles `Image.gz-dtb`, verifies its gzip header and size, and uploads the image,
+`.config`, and `System.map` as build artifacts.
 
 ---
 

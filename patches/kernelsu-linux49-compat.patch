@@ -1,0 +1,20 @@
+diff --git a/kernel/manager/apk_sign.c b/kernel/manager/apk_sign.c
+index 348f06d..0000000 100644
+--- a/kernel/manager/apk_sign.c
++++ b/kernel/manager/apk_sign.c
+@@ -1,4 +1,5 @@
+ #include "util.h"
++#include "compat/kernel_compat.h"
+ #include <linux/err.h>
+ #include <linux/fs.h>
+ #include <linux/gfp.h>
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -61,1 +61,5 @@
+-	u32 seqno = selinux_state.ss ? ++selinux_state.ss->latest_granting : 1;
++#ifdef KSU_COMPAT_USE_SELINUX_STATE
++	u32 seqno = selinux_state.ss ? ++selinux_state.ss->latest_granting : 1;
++#else
++	u32 seqno = 1;
++#endif

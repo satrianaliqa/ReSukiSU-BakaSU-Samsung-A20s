@@ -1,14 +1,58 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-export ARCH=arm64
-mkdir out
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-${ROOT_DIR}/toolchain}"
+OUT_DIR="${OUT_DIR:-${ROOT_DIR}/out}"
+JOBS="${JOBS:-$(nproc)}"
+PRODUCT_SHIPPING_API_LEVEL="${PRODUCT_SHIPPING_API_LEVEL:-28}"
 
-BUILD_CROSS_COMPILE=$(pwd)/toolchain/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/bin/aarch64-linux-android-
-KERNEL_LLVM_BIN=$(pwd)/toolchain/llvm-arm-toolchain-ship/10.0/bin/clang
-CLANG_TRIPLE=aarch64-linux-gnu-
-KERNEL_MAKE_ENV="DTC_EXT=$(pwd)/tools/dtc CONFIG_BUILD_ARM64_DT_OVERLAY=y"
+if [[ ! "${PRODUCT_SHIPPING_API_LEVEL}" =~ ^[0-9]+$ ]]; then
+	echo "PRODUCT_SHIPPING_API_LEVEL must be a numeric Android API level." >&2
+	exit 1
+fi
 
-make -j8 -C $(pwd) O=$(pwd)/out $KERNEL_MAKE_ENV ARCH=arm64 CROSS_COMPILE=$BUILD_CROSS_COMPILE REAL_CC=$KERNEL_LLVM_BIN CLANG_TRIPLE=$CLANG_TRIPLE a20s_eur_open_defconfig
-make -j8 -C $(pwd) O=$(pwd)/out $KERNEL_MAKE_ENV ARCH=arm64 CROSS_COMPILE=$BUILD_CROSS_COMPILE REAL_CC=$KERNEL_LLVM_BIN CLANG_TRIPLE=$CLANG_TRIPLE
- 
-cp out/arch/arm64/boot/Image $(pwd)/arch/arm64/boot/Image
+BUILD_CROSS_COMPILE="${TOOLCHAIN_DIR}/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/bin/aarch64-linux-android-"
+KERNEL_LLVM_BIN="${TOOLCHAIN_DIR}/llvm-arm-toolchain-ship/10.0/bin/clang"
+
+for tool in "${BUILD_CROSS_COMPILE}gcc" "${BUILD_CROSS_COMPILE}elfedit" \
+	"${KERNEL_LLVM_BIN}" "${ROOT_DIR}/tools/dtc"; do
+	if [[ ! -x "${tool}" ]]; then
+		echo "Required build tool is missing or not executable: ${tool}" >&2
+		exit 1
+	fi
+done
+
+mkdir -p "${OUT_DIR}"
+
+make -C "${ROOT_DIR}" -j"${JOBS}" \
+	O="${OUT_DIR}" \
+	DTC_EXT="${ROOT_DIR}/tools/dtc" \
+	CONFIG_BUILD_ARM64_DT_OVERLAY=y \
+	ARCH=arm64 \
+	CROSS_COMPILE="${BUILD_CROSS_COMPILE}" \
+	CC="${KERNEL_LLVM_BIN}" \
+	CLANG_TRIPLE=aarch64-linux-gnu- \
+	PRODUCT_SHIPPING_API_LEVEL="${PRODUCT_SHIPPING_API_LEVEL}" \
+	a20s_eur_open_defconfig
+
+bash "${ROOT_DIR}/ci/check-kernel-config.sh" "${OUT_DIR}/.config"
+
+make -C "${ROOT_DIR}" -j"${JOBS}" \
+	O="${OUT_DIR}" \
+	DTC_EXT="${ROOT_DIR}/tools/dtc" \
+	CONFIG_BUILD_ARM64_DT_OVERLAY=y \
+	ARCH=arm64 \
+	CROSS_COMPILE="${BUILD_CROSS_COMPILE}" \
+	CC="${KERNEL_LLVM_BIN}" \
+	CLANG_TRIPLE=aarch64-linux-gnu- \
+	PRODUCT_SHIPPING_API_LEVEL="${PRODUCT_SHIPPING_API_LEVEL}" \
+	Image.gz-dtb
+
+IMAGE="${OUT_DIR}/arch/arm64/boot/Image.gz-dtb"
+if [[ ! -s "${IMAGE}" ]]; then
+	echo "Kernel build did not produce ${IMAGE}" >&2
+	exit 1
+fi
+
+cp "${IMAGE}" "${OUT_DIR}/Image.gz-dtb"
