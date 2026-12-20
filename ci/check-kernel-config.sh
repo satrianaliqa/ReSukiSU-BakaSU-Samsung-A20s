@@ -6,14 +6,22 @@ if [[ ! -f "${CONFIG}" ]]; then
 	echo "Kernel config not found: ${CONFIG}" >&2
 	exit 1
 fi
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 required=(
 	CONFIG_ARM64=y
 	CONFIG_BUILD_ARM64_KERNEL_COMPRESSION_GZIP=y
 	CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE=y
 	CONFIG_KSU=y
-	CONFIG_KSU_MANUAL_HOOK=y
+	CONFIG_KSU_DEBUG=y
+	CONFIG_KSU_SUSFS=y
+	CONFIG_KSU_SUSFS_SUS_PATH=y
+	CONFIG_KSU_SUSFS_SUS_MOUNT=y
+	CONFIG_KSU_SUSFS_SUS_KSTAT=y
+	CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+	CONFIG_KSU_SUSFS_ENABLE_LOG=y
+	CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+	CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+	CONFIG_KSU_SUSFS_SUS_MAP=y
 	CONFIG_KPROBES=y
 	CONFIG_CNSS_GENL=y
 	CONFIG_WIREGUARD=y
@@ -31,14 +39,9 @@ for option in "${required[@]}"; do
 	fi
 done
 
-if grep -Eq '^[[:space:]]*config KSU_SUSFS([[:space:]]|$)' \
-	"${ROOT_DIR}/KernelSU-Next/kernel/Kconfig"; then
-	if ! grep -Fxq 'CONFIG_KSU_SUSFS=y' "${CONFIG}"; then
-		echo "KernelSU SUSFS integration exists but is disabled in the config." >&2
-		exit 1
-	fi
-else
-	echo "WARNING: this KernelSU pin has no SUSFS Kconfig integration; the build does not enable SUSFS." >&2
+if grep -Fxq "CONFIG_KSU_MANUAL_HOOK=y" "${CONFIG}"; then
+	echo "CONFIG_KSU_MANUAL_HOOK must be disabled when using SUSFS inline hook." >&2
+	exit 1
 fi
 
 echo "Kernel configuration checks passed."
