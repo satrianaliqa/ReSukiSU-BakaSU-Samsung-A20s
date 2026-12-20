@@ -60,6 +60,8 @@ jobs:
             https://github.com/Baka-SU/BakaSU.git KernelSU-Next
           git -C KernelSU-Next checkout --detach \
             477ae3f9dd6bc028ec8892e6367ae123d3b00604
+          git -C KernelSU-Next apply \
+            "${GITHUB_WORKSPACE}/patches/bakasu-susfs-v2.3.0-compat.patch"
           ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
           bash ci/check-kernel-source.sh
 
