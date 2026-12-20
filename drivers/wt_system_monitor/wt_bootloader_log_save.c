@@ -90,20 +90,27 @@ static void get_kernel_log_addr_and_size(unsigned long wt_log_addr, unsigned lon
 {
 
 	void *head_addr = NULL;
+	unsigned long sym_addr;
 	#ifdef CONFIG_ARM
 		head_addr = (void *)ioremap_nocache(wt_log_addr, wt_log_size);
 	#else
 		head_addr = (void *)ioremap_wc(wt_log_addr, wt_log_size);
 	#endif
 
+	if (!head_addr) {
+		printk(KERN_ERR"wt_bootloader_log: ioremap failed!\n");
+		return;
+	}
 	logbuf_head = (struct wt_logbuf_info *)head_addr;
 	#ifdef CONFIG_KALLSYMS
-		logbuf_head->kernel_log_addr = virt_to_phys(*(void **)kallsyms_lookup_name("log_buf"));
+		sym_addr = kallsyms_lookup_name("log_buf");
+		logbuf_head->kernel_log_addr = sym_addr ? virt_to_phys(*(void **)sym_addr) : 0;
 	#else
 		logbuf_head->kernel_log_addr = 0;
 	#endif
 	#ifdef CONFIG_LOG_BUF_SHIFT
-		logbuf_head->kernel_log_size = *(unsigned int *)kallsyms_lookup_name("log_buf_len");
+		sym_addr = kallsyms_lookup_name("log_buf_len");
+		logbuf_head->kernel_log_size = sym_addr ? *(unsigned int *)sym_addr : 0;
 	#else
 		logbuf_head->kernel_log_size = 0;
 	#endif
@@ -131,10 +138,18 @@ int wt_bootloader_log_init(void)
 		return -1;
 	}
 	wt_mem_dts_basep = of_get_address(wt_mem_dts_node, 0, (u64 *)&wt_log_size, NULL);
+	if (!wt_mem_dts_basep) {
+		printk(KERN_ERR"of_get_address error!\n");
+		of_node_put(wt_mem_dts_node);
+		return -1;
+	}
 	wt_log_addr = (unsigned long)of_translate_address(wt_mem_dts_node, wt_mem_dts_basep);
+	of_node_put(wt_mem_dts_node);
 	printk(KERN_ERR"wt_log_addr:0x%lx wt_log_size:0x%lx\n", wt_log_addr, wt_log_size);
 
-	if (wt_log_addr == 0 || wt_log_size > WT_BOOTLOADER_LOG_SIZE) {
+	if (wt_log_addr == OF_BAD_ADDR || wt_log_addr == 0 ||
+	    wt_log_size < sizeof(struct wt_logbuf_info) ||
+	    wt_log_size > WT_BOOTLOADER_LOG_SIZE) {
 		printk(KERN_ERR"wt_log_addr error!\n");
 		return -1;
 	}
@@ -145,6 +160,8 @@ int wt_bootloader_log_init(void)
 int wt_bootloader_log_handle(void)
 {
 	unsigned long delay_time = 0;
+	if (!logbuf_head)
+		return -ENOMEM;
 	workqueue_get_log.start_addr = (char *)((unsigned long)logbuf_head + sizeof(struct wt_logbuf_info));
 	workqueue_get_log.size = (unsigned int)(logbuf_head->bootloader_log_size);
 	delay_time = msecs_to_jiffies(WT_BOOTLOADER_DELAY);

@@ -125,6 +125,7 @@ DEFINE_PER_CPU(enum sec_debug_upload_cause_t, sec_debug_upload_cause);
 
 static long *g_allocated_phys_mem;
 static long *g_allocated_virt_mem;
+static DEFINE_MUTEX(sec_mem_lock);
 
 static int sec_alloc_virtual_mem(const char *val, const struct kernel_param *kp)
 {
@@ -132,7 +133,7 @@ static int sec_alloc_virtual_mem(const char *val, const struct kernel_param *kp)
 	char *str = (char *) val;
 	size_t size = (size_t)memparse(str, &str);
 
-	if (size) {
+	if (size >= sizeof(long)) {
 		mem = vmalloc(size);
 		if (!mem) {
 			pr_err("Failed to allocate virtual memory of size: 0x%zx bytes\n",
@@ -140,8 +141,10 @@ static int sec_alloc_virtual_mem(const char *val, const struct kernel_param *kp)
 		} else {
 			pr_info("Allocated virtual memory of size: 0x%zx bytes\n",
 					size);
+			mutex_lock(&sec_mem_lock);
 			*mem = (long)g_allocated_virt_mem;
 			g_allocated_virt_mem = mem;
+			mutex_unlock(&sec_mem_lock);
 
 			return 0;
 		}
@@ -160,7 +163,7 @@ static int sec_free_virtual_mem(const char *val, const struct kernel_param *kp)
 	size_t free_count = (size_t)memparse(str, &str);
 
 	if (!free_count) {
-		if (strncmp(val, "all", 4)) {
+		if (!strncmp(val, "all", 3)) {
 			free_count = 10;
 		} else {
 			pr_err("Invalid free count: %s\n", val);
@@ -171,7 +174,9 @@ static int sec_free_virtual_mem(const char *val, const struct kernel_param *kp)
 	if (free_count > 10)
 		free_count = 10;
 
+	mutex_lock(&sec_mem_lock);
 	if (!g_allocated_virt_mem) {
+		mutex_unlock(&sec_mem_lock);
 		pr_err("No virtual memory chunk to free.\n");
 		return 0;
 	}
@@ -186,6 +191,7 @@ static int sec_free_virtual_mem(const char *val, const struct kernel_param *kp)
 
 	if (g_allocated_virt_mem)
 		pr_info("Still, some virtual memory chunks are not freed. Try again.\n");
+	mutex_unlock(&sec_mem_lock);
 
 	return 0;
 }
@@ -197,7 +203,7 @@ static int sec_alloc_physical_mem(const char *val, const struct kernel_param *kp
 	char *str = (char *) val;
 	size_t size = (size_t)memparse(str, &str);
 
-	if (size) {
+	if (size >= sizeof(long)) {
 		mem = kmalloc(size, GFP_KERNEL);
 		if (!mem) {
 			pr_err("Failed to allocate physical memory of size: 0x%zx bytes\n",
@@ -205,8 +211,10 @@ static int sec_alloc_physical_mem(const char *val, const struct kernel_param *kp
 		} else {
 			pr_info("Allocated physical memory of size: 0x%zx bytes\n",
 				size);
+			mutex_lock(&sec_mem_lock);
 			*mem = (long) g_allocated_phys_mem;
 			g_allocated_phys_mem = mem;
+			mutex_unlock(&sec_mem_lock);
 
 			return 0;
 		}
@@ -225,7 +233,7 @@ static int sec_free_physical_mem(const char *val, const struct kernel_param *kp)
 	size_t free_count = (size_t)memparse(str, &str);
 
 	if (!free_count) {
-		if (strncmp(val, "all", 4)) {
+		if (!strncmp(val, "all", 3)) {
 			free_count = 10;
 		} else {
 			pr_info("Invalid free count: %s\n", val);
@@ -236,7 +244,9 @@ static int sec_free_physical_mem(const char *val, const struct kernel_param *kp)
 	if (free_count > 10)
 		free_count = 10;
 
+	mutex_lock(&sec_mem_lock);
 	if (!g_allocated_phys_mem) {
+		mutex_unlock(&sec_mem_lock);
 		pr_info("No physical memory chunk to free.\n");
 		return 0;
 	}
@@ -251,6 +261,7 @@ static int sec_free_physical_mem(const char *val, const struct kernel_param *kp)
 
 	if (g_allocated_phys_mem)
 		pr_info("Still, some physical memory chunks are not freed. Try again.\n");
+	mutex_unlock(&sec_mem_lock);
 
 	return 0;
 }
@@ -271,6 +282,10 @@ static int dbg_set_cpu_affinity(const char *val, const struct kernel_param *kp)
 	}
 
 	cpu = (int)memparse(++endptr, &endptr);
+	if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_possible(cpu)) {
+		pr_info("invalid cpu: %d\n", cpu);
+		return -EINVAL;
+	}
 	cpumask_clear(&mask);
 	cpumask_set_cpu(cpu, &mask);
 	pr_info("Setting %d cpu affinity to cpu%d\n", pid, cpu);

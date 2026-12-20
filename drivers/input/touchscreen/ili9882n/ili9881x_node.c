@@ -652,9 +652,9 @@ static ssize_t ilitek_proc_rw_tp_reg_write(struct file *filp, const char *buff, 
 	char cmd[256] = { 0 };
 	u32 count = 0;
 
-	if ((size - 1) > sizeof(cmd)) {
+	if (size == 0 || size > sizeof(cmd)) {
 		ILI_ERR("ERROR! input length is larger than local buffer\n");
-		return -1;
+		return -EINVAL;
 	}
 
 	mutex_lock(&ilits->touch_mutex);
@@ -662,12 +662,13 @@ static ssize_t ilitek_proc_rw_tp_reg_write(struct file *filp, const char *buff, 
 	if (buff != NULL) {
 		if (copy_from_user(cmd, buff, size - 1)) {
 			ILI_INFO("Failed to copy data from user space\n");
-			size = -1;
+			size = -EFAULT;
 			goto out;
 		}
+		cmd[size - 1] = '\0';
 	}
 	token = cur = cmd;
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < ARRAY_SIZE(rw_reg)) {
 		rw_reg[count] = ili_str2hex(token);
 		ILI_INFO("rw_reg[%d] = 0x%x\n", count, rw_reg[count]);
 		count++;
@@ -879,21 +880,22 @@ static ssize_t ilitek_proc_get_debug_mode_data_write(struct file *filp, const ch
 	char cmd[256] = {0};
 	u8 temp[256] = {0}, count = 0;
 
-	if ((size - 1) > sizeof(cmd)) {
+	if (size == 0 || size > sizeof(cmd)) {
 		ILI_ERR("ERROR! input length is larger than local buffer\n");
-		return -1;
+		return -EINVAL;
 	}
 
 	if (buff != NULL) {
 		if (copy_from_user(cmd, buff, size - 1)) {
 			ILI_INFO("Failed to copy data from user space\n");
-			return -1;
+			return -EFAULT;
 		}
+		cmd[size - 1] = '\0';
 	}
 
 	ILI_INFO("size = %d, cmd = %s\n", (int)size, cmd);
 	token = cur = cmd;
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < ARRAY_SIZE(temp)) {
 		temp[count] = ili_str2hex(token);
 		ILI_INFO("temp[%d] = %d\n", count, temp[count]);
 		count++;
@@ -1442,9 +1444,9 @@ static ssize_t ilitek_node_ioctl_write(struct file *filp, const char *buff, size
 	u8 temp[256] = {0};
 	u32 *data = NULL;
 
-	if ((size - 1) > sizeof(cmd)) {
+	if (size == 0 || size > sizeof(cmd)) {
 		ILI_ERR("ERROR! input length is larger than local buffer\n");
-		return -1;
+		return -EINVAL;
 	}
 
 	mutex_lock(&ilits->touch_mutex);
@@ -1452,8 +1454,10 @@ static ssize_t ilitek_node_ioctl_write(struct file *filp, const char *buff, size
 	if (buff != NULL) {
 		if (copy_from_user(cmd, buff, size - 1)) {
 			ILI_INFO("Failed to copy data from user space\n");
-			return -1;
+			size = -EFAULT;
+			goto out;
 		}
+		cmd[size - 1] = '\0';
 	}
 
 	ILI_INFO("size = %d, cmd = %s\n", (int)size, cmd);
@@ -1467,7 +1471,7 @@ static ssize_t ilitek_node_ioctl_write(struct file *filp, const char *buff, size
 		goto out;
 	}	
 
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < 512) {
 		data[count] = ili_str2hex(token);
 		ILI_INFO("data[%d] = %x\n", count, data[count]);
 		count++;
