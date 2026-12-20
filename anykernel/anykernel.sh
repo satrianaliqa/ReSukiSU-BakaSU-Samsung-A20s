@@ -264,10 +264,10 @@ a20s_fix_boot_image() {
   ui_print "- FixBoot applied and verified automatically!"
 }
 
-# Install smart Keymaster 4.0 HMAC agreement helper for FBE-disabled users
-a20s_install_keymaster_hmac_fix() {
+# Install universal A20s boot helpers (FBE-disabled Keymaster HMAC + runtime tuning)
+a20s_install_boot_helpers() {
   if [ ! -d /data/adb ] || [ ! -w /data/adb ]; then
-    ui_print "- Skipping Keymaster HMAC boot helper (/data/adb not writable in recovery)."
+    ui_print "- Skipping A20s boot helpers (/data/adb not writable in recovery)."
     return 0
   fi
   mkdir -p /data/adb/service.d
@@ -292,7 +292,26 @@ if [ -x /system/bin/wait_for_keymaster ]; then
 fi
 EOF
   chmod 0755 /data/adb/service.d/10-keymaster-hmac.sh
-  ui_print "- Installed smart Keymaster HMAC boot helper (active only if FBE disabled)."
+  cat << 'EOF' > /data/adb/service.d/99-a20s-tune.sh
+#!/system/bin/sh
+# Universal A20s runtime tuning (BBR + FQ, noop I/O, ZRAM-friendly VM)
+[ "$(getprop sys.boot_completed)" = "1" ] || sleep 15
+if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+  sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
+  sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
+fi
+if [ -w /sys/block/mmcblk0/queue/scheduler ]; then
+  echo noop > /sys/block/mmcblk0/queue/scheduler 2>/dev/null
+fi
+if [ -w /sys/block/mmcblk0/queue/read_ahead_kb ]; then
+  echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null
+fi
+sysctl -w vm.swappiness=100 >/dev/null 2>&1
+sysctl -w vm.vfs_cache_pressure=80 >/dev/null 2>&1
+sysctl -w vm.page-cluster=0 >/dev/null 2>&1
+EOF
+  chmod 0755 /data/adb/service.d/99-a20s-tune.sh
+  ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + tuning)."
 }
 
 # boot install
@@ -307,5 +326,5 @@ rm -rf "$AKHOME/boot.img" "$AKHOME/boot-new.img" "$AKHOME/split_img" "$AKHOME/Im
 ui_print " ";
 ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
 a20s_fix_boot_image "$BLOCK" "$AKHOME";
-a20s_install_keymaster_hmac_fix;
+a20s_install_boot_helpers;
 ## end boot install
