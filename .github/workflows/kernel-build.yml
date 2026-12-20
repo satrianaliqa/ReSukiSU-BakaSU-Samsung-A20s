@@ -61,7 +61,7 @@ jobs:
           git -C KernelSU-Next checkout --detach \
             e3292239f3b8384cc52bdc6f23995d643271a7ce
           git -C KernelSU-Next apply --unidiff-zero \
-            patches/kernelsu-linux49-compat.patch
+            "${GITHUB_WORKSPACE}/patches/kernelsu-linux49-compat.patch"
           ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
           bash ci/check-kernel-source.sh
 
