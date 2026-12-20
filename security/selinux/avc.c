@@ -172,8 +172,8 @@ static void avc_dump_query(struct audit_buffer *ab, u32 ssid, u32 tsid, u16 tcla
 
 	rc = security_sid_to_context(tsid, &scontext, &scontext_len);
 #ifdef CONFIG_KSU_SUSFS
-	if (static_branch_likely(&susfs_is_avc_log_spoofing_enabled)) {
-		if (unlikely(tsid == susfs_ksu_sid)) {
+	if (static_branch_unlikely(&susfs_is_avc_log_spoofing_enabled)) {
+		if (unlikely(susfs_ksu_sid && tsid == susfs_ksu_sid)) {
 			if (rc)
 				audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
 			else {
@@ -412,10 +412,10 @@ static int avc_add_xperms_decision(struct avc_node *node,
 {
 	struct avc_xperms_decision_node *dest_xpd;
 
-	node->ae.xp_node->xp.len++;
 	dest_xpd = avc_xperms_decision_alloc(src->used);
 	if (!dest_xpd)
 		return -ENOMEM;
+	node->ae.xp_node->xp.len++;
 	avc_copy_xperms_decision(&dest_xpd->xpd, src);
 	list_add(&dest_xpd->xpd_list, &node->ae.xp_node->xpd_head);
 	return 0;

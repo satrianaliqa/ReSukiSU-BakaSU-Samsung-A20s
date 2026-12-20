@@ -139,13 +139,8 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
 
 	if (buf->result)
 		return -EINVAL;
-	d_ino = ino;
-	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
-		buf->result = -EOVERFLOW;
-		return -EOVERFLOW;
-	}
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	{
+	if (susfs_is_current_proc_umounted_app()) {
 		struct inode *inode = ilookup(buf->sb, ino);
 		if (!inode)
 			goto orig_flow;
@@ -157,6 +152,11 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
 	}
 orig_flow:
 #endif
+	d_ino = ino;
+	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
+		buf->result = -EOVERFLOW;
+		return -EOVERFLOW;
+	}
 	buf->result++;
 	dirent = buf->dirent;
 	if (!access_ok(VERIFY_WRITE, dirent,

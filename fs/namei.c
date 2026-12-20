@@ -1642,13 +1642,6 @@ static struct dentry *lookup_dcache(const struct qstr *name,
 			}
 		}
 	}
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (dentry && !IS_ERR(dentry) && dentry->d_inode &&
-		susfs_is_inode_sus_path(dentry->d_inode)) {
-		dput(dentry);
-		return NULL;
-	}
-#endif
 	return dentry;
 }
 
@@ -1682,39 +1675,53 @@ static struct dentry *__lookup_hash(const struct qstr *name,
 {
 	struct dentry *dentry = lookup_dcache(name, base, flags);
 	struct inode *dir = base->d_inode;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	bool found_sus_path = false;
-#endif
 
-	if (dentry)
+	if (dentry) {
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		if (!IS_ERR(dentry) && dentry->d_inode &&
+		    susfs_is_inode_sus_path(dentry->d_inode)) {
+			dput(dentry);
+			return ERR_PTR((flags & (LOOKUP_CREATE | LOOKUP_RENAME_TARGET)) ? -EACCES : -ENOENT);
+		}
+#endif
 		return dentry;
+	}
 
 	/* Don't create child dentry for a dead directory. */
 	if (unlikely(IS_DEADDIR(dir)))
 		return ERR_PTR(-ENOENT);
 
 	dentry = d_alloc(base, name);
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-retry:
-#endif
 	if (unlikely(!dentry))
 		return ERR_PTR(-ENOMEM);
 
 	dentry = lookup_real(dir, dentry, flags);
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(dentry) && !IS_ERR(dentry) && dentry->d_inode && !found_sus_path &&
-		susfs_is_inode_sus_path(dentry->d_inode)) {
-		if (!(flags & LOOKUP_RCU))
-			dput(dentry);
-		if (flags & (LOOKUP_CREATE | LOOKUP_RENAME_TARGET))
-			return ERR_PTR(-EACCES);
-		dentry = d_alloc(base, &susfs_fake_qstr_name);
-		found_sus_path = true;
-		goto retry;
+	if (unlikely(dentry) && !IS_ERR(dentry) && dentry->d_inode &&
+	    susfs_is_inode_sus_path(dentry->d_inode)) {
+		dput(dentry);
+		return ERR_PTR((flags & (LOOKUP_CREATE | LOOKUP_RENAME_TARGET)) ? -EACCES : -ENOENT);
 	}
 #endif
 	return dentry;
 }
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+static struct dentry *susfs_d_alloc_fake_parallel(struct dentry *dir,
+						  wait_queue_head_t *wq)
+{
+	struct qstr fake = susfs_fake_qstr_name;
+
+	fake.hash = full_name_hash(dir, fake.name, fake.len);
+	if (dir->d_flags & DCACHE_OP_HASH) {
+		int err = dir->d_op->d_hash(dir, &fake);
+
+		if (err < 0)
+			return ERR_PTR(err);
+	}
+	return d_alloc_parallel(dir, &fake, wq);
+}
+#endif
 
 static int lookup_fast(struct nameidata *nd,
 		       struct path *path, struct inode **inode,
@@ -1737,16 +1744,6 @@ static int lookup_fast(struct nameidata *nd,
 		unsigned seq;
 		bool negative;
 		dentry = __d_lookup_rcu(parent, &nd->last, &seq);
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-		if (is_nd_state_lookup_last_and_open_last && dentry && !IS_ERR(dentry)) {
-			struct inode *sus_inode = READ_ONCE(dentry->d_inode);
-
-			if (sus_inode && susfs_is_inode_sus_path(sus_inode)) {
-				/* no dput() here, __d_lookup_rcu() does not take dentry->d_lockref.count */
-				dentry = NULL;
-			}
-		}
-#endif
 		if (unlikely(!dentry)) {
 			if (unlazy_walk(nd, NULL, 0))
 				return -ECHILD;
@@ -1771,6 +1768,15 @@ static int lookup_fast(struct nameidata *nd,
 		 */
 		if (unlikely(__read_seqcount_retry(&parent->d_seq, nd->seq)))
 			return -ECHILD;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		if (is_nd_state_lookup_last_and_open_last && !negative && *inode &&
+		    susfs_is_inode_sus_path(*inode)) {
+			if (unlazy_walk(nd, NULL, 0))
+				return -ECHILD;
+			return 0;
+		}
+#endif
 
 		*seqp = seq;
 		if (unlikely(dentry->d_flags & DCACHE_OP_REVALIDATE))
@@ -1862,7 +1868,7 @@ retry:
 					dput(dentry);
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 					if (found_sus_path) {
-						dentry = d_alloc_parallel(dir, &susfs_fake_qstr_name, &wq);
+						dentry = susfs_d_alloc_fake_parallel(dir, &wq);
 						goto retry;
 					}
 #endif
@@ -1888,7 +1894,7 @@ retry:
 			d_lookup_done(dentry);
 		if (!(flags & LOOKUP_RCU))
 			dput(dentry);
-		dentry = d_alloc_parallel(dir, &susfs_fake_qstr_name, &wq);
+		dentry = susfs_d_alloc_fake_parallel(dir, &wq);
 		found_sus_path = true;
 		goto retry;
 	}
@@ -2391,6 +2397,9 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
 	nd->last_type = LAST_ROOT; /* if there are only slashes... */
 	nd->flags = flags | LOOKUP_JUMPED | LOOKUP_PARENT;
 	nd->depth = 0;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	nd->state = 0;
+#endif
 	if (flags & LOOKUP_ROOT) {
 		struct dentry *root = nd->root.dentry;
 		struct vfsmount *mnt = nd->root.mnt;
@@ -3389,7 +3398,7 @@ static int lookup_open(struct nameidata *nd, struct path *path,
 			if (found_sus_path) {
 				if (open_flag & O_CREAT)
 					return -EACCES;
-				dentry = d_alloc_parallel(dir, &susfs_fake_qstr_name, &wq);
+				dentry = susfs_d_alloc_fake_parallel(dir, &wq);
 				goto skip_orig_flow;
 			}
 #endif

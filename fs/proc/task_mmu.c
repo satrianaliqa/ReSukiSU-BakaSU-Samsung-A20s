@@ -896,8 +896,10 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 		 * Hide the entry completely in /proc/pid/smaps, and keep its pages
 		 * and shmem swap out of the /proc/pid/smaps_rollup totals.
 		 */
-		if (!rollup_mode)
+		if (!rollup_mode) {
+			m_cache_vma(m, vma);
 			return 0;
+		}
 		goto skip_walk_page_vma;
 	}
 #endif

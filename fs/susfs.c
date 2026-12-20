@@ -20,6 +20,7 @@
 #include <linux/workqueue.h>
 #include <linux/fsnotify_backend.h>
 #include <linux/jump_label.h>
+#include <linux/utsname.h>
 #include <linux/susfs.h>
 #include "fuse/fuse_i.h"
 #include "mount.h"
@@ -202,45 +203,36 @@ bool susfs_is_inode_sus_path(struct inode *inode)
 #endif
 {
 	struct fuse_inode *fi = NULL;
+	struct address_space *mapping;
+
+	if (unlikely(!inode))
+		return false;
 	if (!susfs_is_current_proc_umounted_app()) {
 		return false;
 	}
-	if (!inode->i_mapping) {
+	mapping = READ_ONCE(inode->i_mapping);
+	if (!mapping) {
 		SUSFS_LOGE("inode->i_mapping is NULL\n");
 		return false;
 	}
 	if (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		struct address_space *fi_mapping;
 		fi = get_fuse_inode(inode);
-		if (!fi || !fi->inode.i_mapping) {
+		fi_mapping = fi ? READ_ONCE(fi->inode.i_mapping) : NULL;
+		if (!fi || !fi_mapping) {
 			SUSFS_LOGE("fi || fi->inode.i_mapping is NULL\n");
 			return false;
 		}
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-		if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags) &&
-			is_i_uid_not_allowed(i_uid_into_vfsuid(idmap, &fi->inode).val)))
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-		if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags) &&
-			is_i_uid_not_allowed(i_uid_into_mnt(i_user_ns(&fi->inode), &fi->inode).val)))
-#else
-		if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags) &&
+		if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &fi_mapping->flags) &&
 			is_i_uid_not_allowed(fi->inode.i_uid.val)))
-#endif
 		{
 			SUSFS_LOGI("hiding path with ino '%lu'\n", inode->i_ino);
 			return true;
 		}
 		return false;
 	}
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-	if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags) &&
-		is_i_uid_not_allowed(i_uid_into_vfsuid(idmap, inode).val)))
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-	if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags) &&
-		is_i_uid_not_allowed(i_uid_into_mnt(i_user_ns(inode), inode).val)))
-#else
-	if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags) &&
+	if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &mapping->flags) &&
 		is_i_uid_not_allowed(inode->i_uid.val)))
-#endif
 	{
 		SUSFS_LOGI("hiding path with ino '%lu'\n", inode->i_ino);
 		return true;
@@ -353,6 +345,10 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 			if (err)
 				goto out_path_put_path;
 		}
+		if (!new_entry->info.is_statically || new_entry->target_ino == 0) {
+			new_entry->target_ino = fi->inode.i_ino;
+			new_entry->info.target_ino = fi->inode.i_ino;
+		}
 		set_bit(AS_FLAGS_SUS_KSTAT, &fi->inode.i_mapping->flags);
 		SUSFS_LOGI("marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, fi->inode.i_sb->s_dev: %u, fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_mapping->flags: 0x%lx, spoofed_mnt_id: '%d'\n",
 					target_pathname, new_entry->is_fuse, fi->inode.i_sb->s_dev, fi->nodeid, fi->inode.i_ino, fi->inode.i_mapping->flags, new_entry->spoofed_mnt_id);
@@ -378,6 +374,10 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 		if (err)
 			goto out_path_put_path;
 	}
+	if (!new_entry->info.is_statically || new_entry->target_ino == 0) {
+		new_entry->target_ino = inode->i_ino;
+		new_entry->info.target_ino = inode->i_ino;
+	}
 	set_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags);
 	SUSFS_LOGI("marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, inode->i_sb->s_dev: %u,  inode->i_ino: %lu, inode->i_mapping->flags: 0x%lx, spoofed_mnt_id: '%d'\n",
 				target_pathname, new_entry->is_fuse, inode->i_sb->s_dev, inode->i_ino, inode->i_mapping->flags, new_entry->spoofed_mnt_id);
@@ -391,6 +391,7 @@ void susfs_add_sus_kstat(void __user **user_info) {
 	struct st_susfs_sus_kstat info = {0};
 	struct st_susfs_sus_kstat_hlist *new_entry, *tmp_entry;
 	struct hlist_node *tmp_hlist_node;
+	int bkt;
 
 	if (copy_from_user(&info, (struct st_susfs_sus_kstat __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
@@ -409,18 +410,18 @@ void susfs_add_sus_kstat(void __user **user_info) {
 		goto out_copy_to_user;
 	}
 
-#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
+#if defined(CONFIG_64BIT) || defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
 	info.spoofed_dev = huge_decode_dev(info.spoofed_dev);
 #else
 	info.spoofed_dev = old_decode_dev(info.spoofed_dev);
-#endif /* defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64) */
+#endif /* defined(CONFIG_64BIT) || defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64) */
 
 	new_entry->target_ino = info.target_ino;
 	memcpy(&new_entry->info, &info, sizeof(info));
 
 	// statically or not, check for duplicated entry, and remove it first if so
 	mutex_lock(&susfs_mutex_lock_sus_kstat);
-	hash_for_each_possible_safe(SUS_KSTAT_HLIST, tmp_entry, tmp_hlist_node, node, info.target_ino) {
+	hash_for_each_safe(SUS_KSTAT_HLIST, bkt, tmp_hlist_node, tmp_entry, node) {
 		if (!strcmp(tmp_entry->info.target_pathname, info.target_pathname)) {
 			info.err = susfs_mark_inode_sus_kstat(new_entry->info.target_pathname, new_entry, false);
 			if (info.err) {
@@ -449,8 +450,8 @@ void susfs_add_sus_kstat(void __user **user_info) {
 					new_entry->info.spoofed_atime_tv_nsec, new_entry->info.spoofed_mtime_tv_nsec, new_entry->info.spoofed_ctime_tv_nsec,
 					new_entry->info.spoofed_blksize, new_entry->info.spoofed_blocks, new_entry->spoofed_mnt_id);
 #endif
+			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, new_entry->target_ino);
 			hash_del_rcu(&tmp_entry->node);
-			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
 			mutex_unlock(&susfs_mutex_lock_sus_kstat);
 			synchronize_rcu();
 			kfree(tmp_entry);
@@ -488,7 +489,7 @@ void susfs_add_sus_kstat(void __user **user_info) {
 			new_entry->info.spoofed_atime_tv_nsec, new_entry->info.spoofed_mtime_tv_nsec, new_entry->info.spoofed_ctime_tv_nsec,
 			new_entry->info.spoofed_blksize, new_entry->info.spoofed_blocks, new_entry->spoofed_mnt_id);
 #endif
-	hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
+	hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, new_entry->target_ino);
 	mutex_unlock(&susfs_mutex_lock_sus_kstat);
 	info.err = 0;
 out_copy_to_user:
@@ -540,8 +541,8 @@ void susfs_update_sus_kstat(void __user **user_info) {
 			}
 			SUSFS_LOGI("updating target_ino from '%lu' to '%lu' for pathname: '%s' in SUS_KSTAT_HLIST\n",
 					tmp_entry->target_ino, new_entry->target_ino, new_entry->info.target_pathname);
+			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, new_entry->target_ino);
 			hash_del_rcu(&tmp_entry->node);
-			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
 			mutex_unlock(&susfs_mutex_lock_sus_kstat);
 			synchronize_rcu();
 			kfree(tmp_entry);
@@ -778,21 +779,22 @@ void susfs_set_uname(void __user **user_info) {
 	info.version[__NEW_UTS_LEN] = '\0';
 
 	if (*info.release == '\0' || *info.version == '\0') {
-		info.err = -EFAULT;
+		info.err = -EINVAL;
 		goto out_copy_to_user;
 	}
 
+	if (!strcmp(info.release, "default") || !strcmp(info.version, "default")) {
+		down_read(&uts_sem);
+		if (!strcmp(info.release, "default"))
+			strscpy(info.release, utsname()->release, sizeof(info.release));
+		if (!strcmp(info.version, "default"))
+			strscpy(info.version, utsname()->version, sizeof(info.version));
+		up_read(&uts_sem);
+	}
+
 	write_seqlock(&susfs_uname_seqlock);
-	if (!strcmp(info.release, "default")) {
-		strscpy(my_uname.release, utsname()->release, sizeof(my_uname.release));
-	} else {
-		strscpy(my_uname.release, info.release, sizeof(my_uname.release));
-	}
-	if (!strcmp(info.version, "default")) {
-		strscpy(my_uname.version, utsname()->version, sizeof(my_uname.version));
-	} else {
-		strscpy(my_uname.version, info.version, sizeof(my_uname.version));
-	}
+	strscpy(my_uname.release, info.release, sizeof(my_uname.release));
+	strscpy(my_uname.version, info.version, sizeof(my_uname.version));
 	write_sequnlock(&susfs_uname_seqlock);
 
 	mutex_lock(&susfs_static_key_mutex);
@@ -801,7 +803,7 @@ void susfs_set_uname(void __user **user_info) {
 	mutex_unlock(&susfs_static_key_mutex);
 
 	SUSFS_LOGI("set spoofed release: '%s', version: '%s'\n",
-				my_uname.release, my_uname.version);
+				info.release, info.version);
 
 	info.err = 0;
 out_copy_to_user:
@@ -939,11 +941,11 @@ DEFINE_SRCU(susfs_srcu_open_redirect);
 void susfs_add_open_redirect(void __user **user_info) {
 	struct st_susfs_open_redirect info = {0};
 	struct st_susfs_open_redirect_hlist *new_entry_target, *new_entry_redirected, *tmp_entry_target, *tmp_entry_redirected;
+	struct st_susfs_open_redirect_hlist *old_target = NULL, *old_redirected = NULL;
 	struct hlist_node *tmp_hlist_node;
 	struct path target_path, redirected_path;
 	struct inode *target_inode, *redirected_inode;
-	bool is_first_dup_found = false;
-	bool is_second_dup_found = false;
+	int bkt;
 
 	if (copy_from_user(&info, (struct st_susfs_open_redirect __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
@@ -1037,9 +1039,9 @@ void susfs_add_open_redirect(void __user **user_info) {
 	strscpy(new_entry_redirected->info.target_pathname, info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME);
 	strscpy(new_entry_redirected->info.redirected_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME);
 
-	// check for existing entries, delete it first if so
+	// check for conflicts and existing entries across all buckets
 	mutex_lock(&susfs_mutex_lock_open_redirect);
-	hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_target, tmp_hlist_node, node, target_inode->i_ino) {
+	hash_for_each_safe(OPEN_REDIRECT_HLIST, bkt, tmp_hlist_node, tmp_entry_target, node) {
 		if (!strcmp(tmp_entry_target->info.target_pathname, info.target_pathname)) {
 			if (tmp_entry_target->reversed_lookup_only) {
 				SUSFS_LOGE("duplicated '%s' cannot be removed/added because it is used for reversed lookup only\n", info.target_pathname);
@@ -1049,49 +1051,53 @@ void susfs_add_open_redirect(void __user **user_info) {
 				kfree(new_entry_target);
 				goto out_path_put_target_path;
 			}
-			is_first_dup_found = true;
-			hash_del_rcu(&tmp_entry_target->node);
-			break;
+			old_target = tmp_entry_target;
+		} else if (!strcmp(tmp_entry_target->info.target_pathname, info.redirected_pathname)) {
+			if (!tmp_entry_target->reversed_lookup_only ||
+			    strcmp(tmp_entry_target->info.redirected_pathname, info.target_pathname)) {
+				SUSFS_LOGE("conflicting redirected_pathname '%s'\n", info.redirected_pathname);
+				mutex_unlock(&susfs_mutex_lock_open_redirect);
+				info.err = -EINVAL;
+				kfree(new_entry_redirected);
+				kfree(new_entry_target);
+				goto out_path_put_target_path;
+			}
 		}
 	}
 
-	if (is_first_dup_found) {
-		hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_redirected, tmp_hlist_node, node, tmp_entry_target->redirected_ino) {
+	if (old_target) {
+		hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_redirected, tmp_hlist_node, node, old_target->redirected_ino) {
 			if (tmp_entry_redirected->reversed_lookup_only &&
-			    !strcmp(tmp_entry_redirected->info.target_pathname, tmp_entry_target->info.redirected_pathname)) {
-				is_second_dup_found = true;
-				hash_del_rcu(&tmp_entry_redirected->node);
+			    !strcmp(tmp_entry_redirected->info.target_pathname, old_target->info.redirected_pathname) &&
+			    !strcmp(tmp_entry_redirected->info.redirected_pathname, old_target->info.target_pathname)) {
+				old_redirected = tmp_entry_redirected;
 				break;
 			}
 		}
-		SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
-			new_entry_target->info.target_pathname, new_entry_target->info.redirected_pathname, new_entry_target->target_ino, new_entry_target->redirected_ino, new_entry_target->target_dev, new_entry_target->redirected_dev, new_entry_target->info.uid_scheme, new_entry_target->reversed_lookup_only, new_entry_target->spoofed_mnt_id);
-		SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
-			new_entry_redirected->info.target_pathname, new_entry_redirected->info.redirected_pathname, new_entry_redirected->target_ino, new_entry_redirected->redirected_ino, new_entry_redirected->target_dev, new_entry_redirected->redirected_dev, new_entry_redirected->info.uid_scheme, new_entry_redirected->reversed_lookup_only, new_entry_redirected->spoofed_mnt_id);
-		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
-		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
-		// we need to mark both target and redirected path inode just for spoofing readlink as well
-		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
-		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
-		mutex_unlock(&susfs_mutex_lock_open_redirect);
-		synchronize_srcu(&susfs_srcu_open_redirect);
-		if (is_second_dup_found)
-			kfree(tmp_entry_redirected);
-		kfree(tmp_entry_target);
-		info.err = 0;
-		goto out_path_put_target_path;
 	}
 
-	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
-			new_entry_target->info.target_pathname, new_entry_target->info.redirected_pathname, new_entry_target->target_ino, new_entry_target->redirected_ino, new_entry_target->target_dev, new_entry_target->redirected_dev, new_entry_target->info.uid_scheme, new_entry_target->reversed_lookup_only, new_entry_target->spoofed_mnt_id);
-	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
-			new_entry_redirected->info.target_pathname, new_entry_redirected->info.redirected_pathname, new_entry_redirected->target_ino, new_entry_redirected->redirected_ino, new_entry_redirected->target_dev, new_entry_redirected->redirected_dev, new_entry_redirected->info.uid_scheme, new_entry_redirected->reversed_lookup_only, new_entry_redirected->spoofed_mnt_id);
+	/* Publish replacement entries before unlinking old ones so SRCU readers never observe a gap. */
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
 	// we need to mark both target and redirected path inode just for spoofing readlink as well
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
+	if (old_target) {
+		hash_del_rcu(&old_target->node);
+		if (old_redirected)
+			hash_del_rcu(&old_redirected->node);
+	}
 	mutex_unlock(&susfs_mutex_lock_open_redirect);
+
+	if (old_target) {
+		synchronize_srcu(&susfs_srcu_open_redirect);
+		kfree(old_redirected);
+		kfree(old_target);
+	}
+	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
+			new_entry_target->info.target_pathname, new_entry_target->info.redirected_pathname, new_entry_target->target_ino, new_entry_target->redirected_ino, new_entry_target->target_dev, new_entry_target->redirected_dev, new_entry_target->info.uid_scheme, new_entry_target->reversed_lookup_only, new_entry_target->spoofed_mnt_id);
+	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
+			new_entry_redirected->info.target_pathname, new_entry_redirected->info.redirected_pathname, new_entry_redirected->target_ino, new_entry_redirected->redirected_ino, new_entry_redirected->target_dev, new_entry_redirected->redirected_dev, new_entry_redirected->info.uid_scheme, new_entry_redirected->reversed_lookup_only, new_entry_redirected->spoofed_mnt_id);
 	info.err = 0;
 
 out_path_put_target_path:
@@ -1439,13 +1445,15 @@ struct watch_dir {
 static struct fsnotify_group *g;
 
 static struct watch_dir g_watch = { .path = "/data/media/0", // we choose the underlying f2fs /data/media/0 instead of the FUSE /sdcard
-									.mask = (FS_EVENT_ON_CHILD | FS_ISDIR | FS_OPEN_PERM) };
+									.mask = (FS_EVENT_ON_CHILD | FS_OPEN_PERM | FS_OPEN) };
 
 static int add_mark_on_inode(struct inode *inode, u32 mask,
 								struct fsnotify_mark **out);
 
 static unsigned long sdcard_cleanup_scheduled;
-static struct delayed_work sdcard_cleanup_dwork;
+static unsigned long sdcard_monitor_started;
+static void susfs_sdcard_cleanup_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(sdcard_cleanup_dwork, susfs_sdcard_cleanup_fn);
 
 static void susfs_sdcard_cleanup_fn(struct work_struct *work)
 {
@@ -1462,6 +1470,8 @@ static void susfs_sdcard_cleanup_fn(struct work_struct *work)
 	grp = xchg(&g, NULL);
 	if (grp)
 		fsnotify_destroy_group(grp);
+
+	g_watch.mark = NULL;
 
 	inode = xchg(&g_watch.inode, NULL);
 	if (inode)
@@ -1490,12 +1500,13 @@ static int watch_one_dir(struct watch_dir *wd)
 	ihold(wd->inode);
 
 	ret = add_mark_on_inode(wd->inode, wd->mask, &wd->mark);
+	/* Release kpath immediately so /data's vfsmount is not pinned while locked. */
+	path_put(&wd->kpath);
+	memset(&wd->kpath, 0, sizeof(wd->kpath));
 	if (ret) {
 		SUSFS_LOGE("add mark failed for %s (%d)\n", wd->path, ret);
 		iput(wd->inode);
 		wd->inode = NULL;
-		path_put(&wd->kpath);
-		memset(&wd->kpath, 0, sizeof(wd->kpath));
 		return ret;
 	}
 	SUSFS_LOGI("watching %s\n", wd->path);
@@ -1512,6 +1523,9 @@ static int susfs_handle_sdcard_inode_event(struct fsnotify_mark *mark, u32 mask,
 											struct inode *inode, struct inode *dir,
 											const struct qstr *file_name, u32 cookie)
 {
+	if (!(mask & (FS_OPEN_PERM | FS_OPEN)))
+		return 0;
+
 	if (!file_name || file_name->len != 7 ||
 	    memcmp(file_name->name, "Android", 7))
 		return 0;
@@ -1616,8 +1630,6 @@ static int susfs_sdcard_monitor_fn(void *data)
 	SUSFS_LOGI("start monitoring path '%s' using fsnotify\n",
 				SDCARD_ANDROID_PATH);
 
-	INIT_DELAYED_WORK(&sdcard_cleanup_dwork, susfs_sdcard_cleanup_fn);
-
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
 	g = fsnotify_alloc_group(&fsnotify_ops, 0);
 #else
@@ -1651,6 +1663,9 @@ static int susfs_sdcard_monitor_fn(void *data)
 }
 
 void susfs_start_sdcard_monitor_fn(void) {
+	if (test_and_set_bit(0, &sdcard_monitor_started))
+		return;
+
 	if (IS_ERR(kthread_run(susfs_sdcard_monitor_fn, NULL, "susfs_sdcard_monitor"))) {
 		SUSFS_LOGE("failed to create thread susfs_sdcard_monitor\n");
 		SUSFS_LOGI("/sdcard is forcibly set decrypted\n");
