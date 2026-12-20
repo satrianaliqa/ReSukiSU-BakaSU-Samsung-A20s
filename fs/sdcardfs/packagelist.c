@@ -676,7 +676,17 @@ static struct configfs_group_operations extensions_value_group_ops = {
 	.make_item = extension_details_make_item,
 };
 
+static void extensions_value_release(struct config_item *item)
+{
+	kfree(to_extensions_value(item));
+}
+
+static struct configfs_item_operations extensions_value_item_ops = {
+	.release = extensions_value_release,
+};
+
 static struct config_item_type extensions_name_type = {
+	.ct_item_ops	= &extensions_value_item_ops,
 	.ct_group_ops	= &extensions_value_group_ops,
 	.ct_owner	= THIS_MODULE,
 };
@@ -707,7 +717,7 @@ static void extensions_drop_group(struct config_group *group, struct config_item
 	struct extensions_value *value = to_extensions_value(item);
 
 	pr_info("sdcardfs: No longer mapping any files to gid %d\n", value->num);
-	kfree(value);
+	config_item_put(item);
 }
 
 static struct configfs_group_operations extensions_group_ops = {
@@ -760,15 +770,26 @@ static ssize_t packages_list_show(struct config_item *item, char *page)
 	hash_for_each_rcu(package_to_appid, i, hash_cur_app, hlist) {
 		written = scnprintf(page + count, PAGE_SIZE - sizeof(errormsg) - count, "%s %d\n",
 					hash_cur_app->key.name, atomic_read(&hash_cur_app->value));
+		if (written <= 0 || count + written >= PAGE_SIZE - sizeof(errormsg) - 1) {
+			count += scnprintf(page + count, PAGE_SIZE - count, errormsg);
+			break;
+		}
 		hash = hash_cur_app->key.hash;
 		hash_for_each_possible_rcu(package_to_userid, hash_cur_user, hlist, hash) {
 			if (qstr_case_eq(&hash_cur_app->key, &hash_cur_user->key)) {
-				written += scnprintf(page + count + written - 1,
-					PAGE_SIZE - sizeof(errormsg) - count - written + 1,
-					" %d\n", atomic_read(&hash_cur_user->value)) - 1;
+				int left = PAGE_SIZE - sizeof(errormsg) - count - written + 1;
+				int n;
+
+				if (left <= 1)
+					break;
+				n = scnprintf(page + count + written - 1, left,
+					" %d\n", atomic_read(&hash_cur_user->value));
+				if (n <= 1)
+					break;
+				written += n - 1;
 			}
 		}
-		if (count + written == PAGE_SIZE - sizeof(errormsg) - 1) {
+		if (count + written >= PAGE_SIZE - sizeof(errormsg) - 1) {
 			count += scnprintf(page + count, PAGE_SIZE - count, errormsg);
 			break;
 		}

@@ -352,6 +352,7 @@ struct fastrpc_mmap {
 	int uncached;
 	int secure;
 	uintptr_t attr;
+	bool is_persist;
 };
 
 enum fastrpc_perfkeys {
@@ -753,12 +754,14 @@ static void fastrpc_mmap_free(struct fastrpc_mmap *map, uint32_t flags)
 	}
 	if (map->flags == ADSP_MMAP_HEAP_ADDR ||
 				map->flags == ADSP_MMAP_REMOTE_HEAP_ADDR) {
+		int refs;
+
 		spin_lock(&me->hlock);
-		map->refs--;
-		if (!map->refs)
+		refs = --map->refs;
+		if (!refs)
 			hlist_del_init(&map->hn);
 		spin_unlock(&me->hlock);
-		if (map->refs > 0)
+		if (refs > 0)
 			return;
 	} else {
 		map->refs--;
@@ -892,11 +895,6 @@ static int fastrpc_mmap_create(struct fastrpc_file *fl, int fd,
 			goto bail;
 		map->phys = (uint64_t)iphys;
 	} else {
-		if (map->attr && (map->attr & FASTRPC_ATTR_KEEP_MAP)) {
-			pr_info("adsprpc: buffer mapped with persist attr %x\n",
-				(unsigned int)map->attr);
-			map->refs = 2;
-		}
 		VERIFY(err, !IS_ERR_OR_NULL(map->buf = dma_buf_get(fd)));
 		if (err)
 			goto bail;
@@ -999,6 +997,14 @@ static int fastrpc_mmap_create(struct fastrpc_file *fl, int fd,
 		map->va = va;
 	}
 	map->len = len;
+	if (!(mflags == ADSP_MMAP_HEAP_ADDR ||
+	      mflags == ADSP_MMAP_REMOTE_HEAP_ADDR) &&
+	    map->attr && (map->attr & FASTRPC_ATTR_KEEP_MAP)) {
+		pr_info("adsprpc: buffer mapped with persist attr %x\n",
+			(unsigned int)map->attr);
+		map->refs = 2;
+		map->is_persist = true;
+	}
 
 	fastrpc_mmap_add(map);
 	*ppmap = map;
@@ -2253,6 +2259,13 @@ static int fastrpc_init_process(struct fastrpc_file *fl,
 		}
 		inbuf.pageslen = 1;
 
+		VERIFY(err, !fl->init_mem);
+		if (err) {
+			err = -EINVAL;
+			pr_err("adsprpc: %s: %s: ERROR: init_mem already allocated\n",
+				current->comm, __func__);
+			goto bail;
+		}
 		VERIFY(err, !init->mem);
 		if (err) {
 			err = -EINVAL;
@@ -2332,7 +2345,7 @@ static int fastrpc_init_process(struct fastrpc_file *fl,
 		if (!init->filelen)
 			goto bail;
 
-		proc_name = kzalloc(init->filelen, GFP_KERNEL);
+		proc_name = kzalloc(init->filelen + 1, GFP_KERNEL);
 		VERIFY(err, !IS_ERR_OR_NULL(proc_name));
 		if (err)
 			goto bail;
@@ -2818,8 +2831,16 @@ static int fastrpc_internal_munmap_fd(struct fastrpc_file *fl,
 		mutex_unlock(&fl->map_mutex);
 		goto bail;
 	}
-	if (map)
-		fastrpc_mmap_free(map, 0);
+	if (map) {
+		if (map->is_persist) {
+			map->is_persist = false;
+			fastrpc_mmap_free(map, 0);
+		} else if (map->refs == 1) {
+			fastrpc_mmap_free(map, 0);
+		} else {
+			err = -EBUSY;
+		}
+	}
 	mutex_unlock(&fl->fl_map_mutex);
 	mutex_unlock(&fl->map_mutex);
 bail:

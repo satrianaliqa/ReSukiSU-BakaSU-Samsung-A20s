@@ -198,6 +198,8 @@ void fixup_lower_ownership(struct dentry *dentry, const char *name)
 		perm = PERM_ANDROID_PACKAGE_CACHE;
 	} else if (perm == PERM_INHERIT) {
 		info_top = top_data_get(info);
+		if (!info_top)
+			return;
 		perm = info_top->perm;
 		data_put(info_top);
 	}
@@ -250,7 +252,11 @@ void fixup_lower_ownership(struct dentry *dentry, const char *name)
 
 	sdcardfs_get_lower_path(dentry, &path);
 	inode = d_inode(path.dentry);
-	if (d_inode(path.dentry)->i_gid.val != gid || d_inode(path.dentry)->i_uid.val != uid) {
+	if (!inode) {
+		sdcardfs_put_lower_path(dentry, &path);
+		return;
+	}
+	if (inode->i_gid.val != gid || inode->i_uid.val != uid) {
 retry_deleg:
 		newattrs.ia_valid = ATTR_GID | ATTR_UID | ATTR_FORCE;
 		newattrs.ia_uid = make_kuid(current_user_ns(), uid);
@@ -410,7 +416,8 @@ int is_obbpath_invalid(struct dentry *dent)
 				pr_err("sdcardfs: fail to allocate path_buf in %s.\n", __func__);
 			} else {
 				obbpath_s = d_path(&di->lower_path, path_buf, PATH_MAX);
-				if (d_unhashed(di->lower_path.dentry) ||
+				if (IS_ERR(obbpath_s) ||
+					d_unhashed(di->lower_path.dentry) ||
 					!str_case_eq(sbi->obbpath_s, obbpath_s)) {
 					ret = 1;
 				}
@@ -446,6 +453,7 @@ int is_base_obbpath(struct dentry *dentry)
 		ret = 1;
 	}
 	spin_unlock(&SDCARDFS_D(dentry)->lock);
+	dput(parent);
 	return ret;
 }
 

@@ -180,6 +180,8 @@ static u64 bbr_rate_bytes_per_sec(struct sock *sk, u64 rate, int gain)
 	rate *= tcp_mss_to_mtu(sk, tcp_sk(sk)->mss_cache);
 	rate *= gain;
 	rate >>= BBR_SCALE;
+	if (rate > (U64_MAX / USEC_PER_SEC))
+		rate = U64_MAX / USEC_PER_SEC;
 	rate *= USEC_PER_SEC;
 	return rate >> BW_SCALE;
 }
@@ -210,6 +212,7 @@ static void bbr_init_pacing_rate_from_rtt(struct sock *sk)
 	}
 	bw = (u64)tp->snd_cwnd * BW_UNIT;
 	do_div(bw, rtt_us);
+	bw = min_t(u64, bw, U32_MAX);
 	sk->sk_pacing_rate = bbr_bw_to_pacing_rate(sk, bw, bbr_high_gain);
 }
 
@@ -530,7 +533,7 @@ static void bbr_lt_bw_interval_done(struct sock *sk, u32 bw)
 	if (bbr->lt_bw) {  /* do we have bw from a previous interval? */
 		/* Is new bw close to the lt_bw from the previous interval? */
 		diff = abs(bw - bbr->lt_bw);
-		if ((diff * BBR_UNIT <= bbr_lt_bw_ratio * bbr->lt_bw) ||
+		if (((u64)diff * BBR_UNIT <= (u64)bbr_lt_bw_ratio * bbr->lt_bw) ||
 		    (bbr_rate_bytes_per_sec(sk, diff, BBR_UNIT) <=
 		     bbr_lt_bw_diff)) {
 			/* All criteria are met; estimate we're policed. */
@@ -606,7 +609,8 @@ static void bbr_lt_bw_sampling(struct sock *sk, const struct rate_sample *rs)
 	lost = tp->lost - bbr->lt_last_lost;
 	delivered = tp->delivered - bbr->lt_last_delivered;
 	/* Is loss rate (lost/delivered) >= lt_loss_thresh? If not, wait. */
-	if (!delivered || (lost << BBR_SCALE) < bbr_lt_loss_thresh * delivered)
+	if (!delivered ||
+	    ((u64)lost << BBR_SCALE) < (u64)bbr_lt_loss_thresh * delivered)
 		return;
 
 	/* Find average delivery rate in this sampling interval. */

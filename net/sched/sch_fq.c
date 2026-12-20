@@ -743,8 +743,14 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 			err = -EINVAL;
 	}
 
-	if (tb[TCA_FQ_INITIAL_QUANTUM])
-		q->initial_quantum = nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]);
+	if (tb[TCA_FQ_INITIAL_QUANTUM]) {
+		u32 iquantum = nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]);
+
+		if (iquantum > 0 && iquantum <= (1 << 20))
+			q->initial_quantum = iquantum;
+		else
+			err = -EINVAL;
+	}
 
 	if (tb[TCA_FQ_FLOW_DEFAULT_RATE])
 		pr_warn_ratelimited("sch_fq: defrate %u ignored.\n",
