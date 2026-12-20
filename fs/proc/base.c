@@ -2435,11 +2435,19 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 	 */
 
 	for (vma = mm->mmap, pos = 2; vma; vma = vma->vm_next) {
-		if (vma->vm_file && ++pos > ctx->pos)
+		if (!vma->vm_file)
+			continue;
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		if (SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+			continue;
+#endif
+		if (++pos > ctx->pos)
 			nr_files++;
 	}
 
 	if (nr_files) {
+		unsigned int actual = 0;
+
 		fa = flex_array_alloc(sizeof(info), nr_files,
 					GFP_KERNEL);
 		if (!fa || flex_array_prealloc(fa, 0, nr_files,
@@ -2451,7 +2459,7 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 			mmput(mm);
 			goto out_put_task;
 		}
-		for (i = 0, vma = mm->mmap, pos = 2; vma;
+		for (vma = mm->mmap, pos = 2; vma;
 				vma = vma->vm_next) {
 			if (!vma->vm_file)
 				continue;
@@ -2466,9 +2474,10 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 			info.len = snprintf(info.name,
 					sizeof(info.name), "%lx-%lx",
 					vma->vm_start, vma->vm_end);
-			if (flex_array_put(fa, i++, &info, GFP_KERNEL))
+			if (flex_array_put(fa, actual++, &info, GFP_KERNEL))
 				BUG();
 		}
+		nr_files = actual;
 	}
 	up_read(&mm->mmap_sem);
 

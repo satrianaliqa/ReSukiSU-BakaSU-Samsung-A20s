@@ -1308,9 +1308,8 @@ static int check_version(Elf_Shdr *sechdrs,
 	return 1;
 
 bad_version:
-	pr_warn("%s: disagrees about version of symbol %s, allowing load\n",
+	pr_warn_once("%s: disagrees about version of symbol %s, allowing load\n",
 	       mod->name, symname);
-	add_taint_module(mod, TAINT_FORCED_MODULE, LOCKDEP_STILL_OK);
 	return 1;
 }
 

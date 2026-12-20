@@ -939,6 +939,18 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
 	int reclen = ALIGN(offsetof(struct compat_linux_dirent, d_name) +
 		namlen + 2, sizeof(compat_long_t));
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (susfs_is_current_proc_umounted_app()) {
+		struct inode *inode = ilookup(buf->sb, ino);
+		if (inode) {
+			if (susfs_is_inode_sus_path(inode)) {
+				iput(inode);
+				return 0;
+			}
+			iput(inode);
+		}
+	}
+#endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
@@ -947,19 +959,6 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
 		buf->error = -EOVERFLOW;
 		return -EOVERFLOW;
 	}
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	{
-		struct inode *inode = ilookup(buf->sb, ino);
-		if (!inode)
-			goto orig_flow;
-		if (susfs_is_inode_sus_path(inode)) {
-			iput(inode);
-			return 0;
-		}
-		iput(inode);
-	}
-orig_flow:
-#endif
 	dirent = buf->previous;
 	if (dirent) {
 		if (signal_pending(current))
@@ -1048,22 +1047,21 @@ static int compat_filldir64(struct dir_context *ctx, const char *name,
 		sizeof(u64));
 	u64 off;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (susfs_is_current_proc_umounted_app()) {
+		struct inode *inode = ilookup(buf->sb, ino);
+		if (inode) {
+			if (susfs_is_inode_sus_path(inode)) {
+				iput(inode);
+				return 0;
+			}
+			iput(inode);
+		}
+	}
+#endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	{
-		struct inode *inode = ilookup(buf->sb, ino);
-		if (!inode)
-			goto orig_flow;
-		if (susfs_is_inode_sus_path(inode)) {
-			iput(inode);
-			return 0;
-		}
-		iput(inode);
-	}
-orig_flow:
-#endif
 	dirent = buf->previous;
 
 	if (dirent) {

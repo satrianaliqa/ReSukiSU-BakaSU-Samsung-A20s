@@ -29,6 +29,7 @@
 #include "internal.h"
 
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev,
 			unsigned long *out_ino);
 #endif
@@ -429,7 +430,12 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma, int is_pid)
 		ino = inode->i_ino;
 		pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-		susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);
+		if (susfs_is_current_app_uid()) {
+			bool is_fuse = false;
+
+			if (susfs_is_inode_sus_kstat(inode, &is_fuse))
+				susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);
+		}
 #endif
 	}
 
@@ -877,15 +883,28 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 	if (priv->rollup) {
 		rollup_mode = true;
 		mss = priv->rollup;
-		if (mss->first) {
-			mss->first_vma_start = vma->vm_start;
-			mss->first = false;
-		}
 		last_vma = !m_next_vma(priv, vma);
 	} else {
 		rollup_mode = false;
 		memset(&mss_stack, 0, sizeof(mss_stack));
 		mss = &mss_stack;
+	}
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {
+		/*
+		 * Hide the entry completely in /proc/pid/smaps, and keep its pages
+		 * and shmem swap out of the /proc/pid/smaps_rollup totals.
+		 */
+		if (!rollup_mode)
+			return 0;
+		goto skip_walk_page_vma;
+	}
+#endif
+
+	if (rollup_mode && mss->first) {
+		mss->first_vma_start = vma->vm_start;
+		mss->first = false;
 	}
 
 	smaps_walk.private = mss;
@@ -913,17 +932,6 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 			mss->check_shmem_swap = true;
 			smaps_walk.pte_hole = smaps_pte_hole;
 		}
-	}
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_MAP
-	if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {
-		/*
-		 * Hide the entry completely in /proc/pid/smaps, and keep its pages
-		 * out of the /proc/pid/smaps_rollup totals.
-		 */
-		if (!rollup_mode)
-			return 0;
-		goto skip_walk_page_vma;
 	}
 #endif
 
@@ -1454,6 +1462,21 @@ static int pagemap_pmd_range(pmd_t *pmdp, unsigned long addr, unsigned long end,
 	pte_t *pte, *orig_pte;
 	int err = 0;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (vma && vma->vm_file &&
+	    SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {
+		pagemap_entry_t zero_pme = make_pme(0, 0);
+
+		for (; addr < end; addr += PAGE_SIZE) {
+			err = add_to_pagemap(addr, &zero_pme, pm);
+			if (err)
+				break;
+		}
+		cond_resched();
+		return err;
+	}
+#endif
+
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 	ptl = pmd_trans_huge_lock(pmdp, vma);
 	if (ptl) {
@@ -1658,19 +1681,7 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
 		if (end < start_vaddr || end > end_vaddr)
 			end = end_vaddr;
 		down_read(&mm->mmap_sem);
-#ifdef CONFIG_KSU_SUSFS_SUS_MAP
-		{
-			struct vm_area_struct *vma = find_vma(mm, start_vaddr);
-
-			if (vma && vma->vm_file &&
-				SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
-				goto bypass_orig_flow;
-		}
-#endif
 		ret = walk_page_range(start_vaddr, end, &pagemap_walk);
-#ifdef CONFIG_KSU_SUSFS_SUS_MAP
-bypass_orig_flow:
-#endif
 		up_read(&mm->mmap_sem);
 		start_vaddr = end;
 

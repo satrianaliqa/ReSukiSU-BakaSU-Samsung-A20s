@@ -21,6 +21,7 @@
 #include "internal.h"
 
 #ifdef CONFIG_KSU_SUSFS
+#include <linux/jump_label.h>
 #include <linux/susfs_def.h>
 #include <linux/version.h>
 #endif
@@ -130,7 +131,7 @@ int vfs_fstat(unsigned int fd, struct kstat *stat)
 	if (f.file) {
 		error = vfs_getattr(&f.file->f_path, stat);
 #ifdef CONFIG_KSU_SUSFS
-		if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
+		if (!error && static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
 			ksu_handle_vfs_fstat(fd, &stat->size);
 #endif
 		fdput(f);
@@ -140,8 +141,7 @@ int vfs_fstat(unsigned int fd, struct kstat *stat)
 EXPORT_SYMBOL(vfs_fstat);
 
 #ifdef CONFIG_KSU_SUSFS
-/* SukiSU-Ultra keeps ksu_su_compat_enabled as a plain bool, not a static key. */
-extern bool ksu_su_compat_enabled __read_mostly;
+extern struct static_key_true ksu_su_compat_enabled;
 extern bool __ksu_is_allow_uid_for_current(uid_t uid);
 extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
 #endif
@@ -171,7 +171,7 @@ retry:
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 
-	if (ksu_su_compat_enabled) {
+	if (static_branch_likely(&ksu_su_compat_enabled)) {
 		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
 			ksu_handle_stat(&dfd, &fname, &flag);
 	}

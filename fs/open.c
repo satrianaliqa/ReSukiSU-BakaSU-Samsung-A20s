@@ -32,6 +32,7 @@
 #include <linux/dnotify.h>
 #include <linux/compat.h>
 #ifdef CONFIG_KSU_SUSFS
+#include <linux/jump_label.h>
 #include <linux/susfs_def.h>
 #endif
 
@@ -359,8 +360,7 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
 }
 
 #ifdef CONFIG_KSU_SUSFS
-/* SukiSU-Ultra keeps ksu_su_compat_enabled as a plain bool, not a static key. */
-extern bool ksu_su_compat_enabled __read_mostly;
+extern struct static_key_true ksu_su_compat_enabled;
 extern bool __ksu_is_allow_uid_for_current(uid_t uid);
 extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
 			int *__unused_flags);
@@ -431,7 +431,7 @@ retry:
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 
-	if (ksu_su_compat_enabled) {
+	if (static_branch_likely(&ksu_su_compat_enabled)) {
 		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
 			ksu_handle_faccessat(&dfd, &fname, &mode, NULL);
 	}

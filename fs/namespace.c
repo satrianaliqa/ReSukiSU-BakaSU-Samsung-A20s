@@ -225,19 +225,15 @@ static int mnt_alloc_group_id(struct mount *mnt)
 	 * and assign a sus mnt_group_id if so.
 	 */
 	if (susfs_is_current_ksu_domain()) {
-		res = ida_get_new_above(&mnt_group_ida,
+		return ida_get_new_above(&mnt_group_ida,
 					DEFAULT_KSU_MNT_GROUP_ID,
 					&mnt->mnt_group_id);
-		goto bypass_orig_flow;
 	}
 #endif
 
 	res = ida_get_new_above(&mnt_group_ida,
 				mnt_group_start,
 				&mnt->mnt_group_id);
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-bypass_orig_flow:
-#endif
 	if (!res)
 		mnt_group_start = mnt->mnt_group_id + 1;
 
@@ -309,6 +305,8 @@ static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mn
 	struct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);
 	if (mnt) {
 		mnt->mnt_id = old_mnt_id;
+		/* Mark immediately so mnt_free_id() never frees old's live IDA id on error paths. */
+		mnt->mnt.mnt_flags = VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
 
 		if (name) {
 			mnt->mnt_devname = kstrdup_const(name, GFP_KERNEL);
@@ -1292,6 +1290,8 @@ static struct mount *clone_mnt(struct mount *old, struct dentry *root,
 	int err;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	bool is_unshare_ksu = false;
+
 	/*
 	 * We stop checking for ksu processes once /sdcard/Android is accessible,
 	 * for the sake of performance.
@@ -1308,6 +1308,7 @@ static struct mount *clone_mnt(struct mount *old, struct dentry *root,
 			if (flag & CL_COPY_MNT_NS) {
 				mnt = susfs_alloc_unshare_ksu_vfsmnt(old->mnt_devname,
 						old->mnt_id);
+				is_unshare_ksu = true;
 				goto bypass_orig_alloc;
 			}
 			/* else we just assign a fake mnt_id starting at DEFAULT_KSU_MNT_ID */
@@ -1353,13 +1354,13 @@ bypass_orig_alloc:
 	}
 
 	mnt->mnt.mnt_flags = old->mnt.mnt_flags;
-	mnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL);
-
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted)) {
-		if (susfs_is_current_ksu_domain() && (flag & CL_COPY_MNT_NS))
-			mnt->mnt.mnt_flags |= VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
-	}
+	mnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL|
+				VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT);
+	if (is_unshare_ksu)
+		mnt->mnt.mnt_flags |= VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
+#else
+	mnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL);
 #endif
 
 	/* Don't allow unprivileged users to change mount flags */
@@ -3915,15 +3916,17 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt)
 {
 	struct mount *mnt = real_mount(vfsmnt);
 
+	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID)
+		return NULL;
+
 	lock_mount_hash();
 	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent &&
 			mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent) { }
-	mntget(&mnt->mnt);
-	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
-		mntput(&mnt->mnt);
+	if (!mnt || !mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 		unlock_mount_hash();
-		return vfsmnt;
+		return NULL;
 	}
+	mntget(&mnt->mnt);
 	dget(mnt->mnt.mnt_root);
 	unlock_mount_hash();
 	return &mnt->mnt;
