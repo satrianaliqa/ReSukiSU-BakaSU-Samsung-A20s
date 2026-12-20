@@ -9,20 +9,19 @@ mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 AK3_COMMIT="41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
 
-if [[ ! -s "${IMAGE}" ]]; then
-	echo "Kernel image not found or empty: ${IMAGE}" >&2
-	exit 1
-fi
-if [[ ! -f "${ROOT_DIR}/anykernel/anykernel.sh" ]] || [[ ! -f "${ROOT_DIR}/anykernel/tools/fixbootableimage" ]]; then
-	echo "AnyKernel3 template or fixbootableimage binary is missing." >&2
+bash "${ROOT_DIR}/ci/check-kernel-image.sh" "${IMAGE}"
+
+if [[ ! -f "${ROOT_DIR}/anykernel/anykernel.sh" ]]; then
+	echo "AnyKernel3 template is missing: anykernel/anykernel.sh" >&2
 	exit 1
 fi
 
 SUSFS_VER="$(grep -E '^#define SUSFS_VERSION ' "${ROOT_DIR}/include/linux/susfs.h" | cut -d'"' -f2 || true)"
 SUSFS_VER="${SUSFS_VER:-unknown}"
 
-if [[ -d "${ROOT_DIR}/KernelSU-Next" ]] &&
-	git -C "${ROOT_DIR}/KernelSU-Next" remote get-url origin 2>/dev/null | grep -qi "Baka-SU/BakaSU"; then
+if [[ -n "${KSU_FLAVOR:-}" ]]; then
+	KSU_LABEL="${KSU_LABEL:-${KSU_FLAVOR}}"
+elif grep -qs 'REPO_NAME := BakaSU' "${ROOT_DIR}/drivers/kernelsu/Kbuild" "${ROOT_DIR}/KernelSU-Next/kernel/Kbuild"; then
 	KSU_FLAVOR="BakaSU"
 	KSU_LABEL="BakaSU"
 else
@@ -56,20 +55,23 @@ cp "${IMAGE}" "${WORK_DIR}/ak3/Image.gz-dtb"
 sed "s|__KERNEL_STRING__|${KERNEL_STRING}|g" \
 	"${ROOT_DIR}/anykernel/anykernel.sh" > "${WORK_DIR}/ak3/anykernel.sh"
 chmod 755 "${WORK_DIR}/ak3/anykernel.sh"
-cp "${ROOT_DIR}/anykernel/tools/fixbootableimage" "${WORK_DIR}/ak3/tools/fixbootableimage"
-chmod 755 "${WORK_DIR}/ak3/tools/fixbootableimage"
 
 mkdir -p "${OUT_DIR}"
 rm -f "${ZIP_PATH}"
 (cd "${WORK_DIR}/ak3" && zip -r9 "${ZIP_PATH}" . -x '*.git*')
 
 unzip -t "${ZIP_PATH}" >/dev/null
-for entry in anykernel.sh Image.gz-dtb tools/fixbootableimage META-INF/com/google/android/update-binary; do
+for entry in anykernel.sh Image.gz-dtb tools/ak3-core.sh tools/busybox tools/magiskboot META-INF/com/google/android/update-binary; do
 	if ! unzip -l "${ZIP_PATH}" "${entry}" >/dev/null; then
 		echo "Missing required entry in AnyKernel3 zip: ${entry}" >&2
 		exit 1
 	fi
 done
+
+if unzip -p "${ZIP_PATH}" anykernel.sh | grep -q '__KERNEL_STRING__'; then
+	echo "Unsubstituted __KERNEL_STRING__ placeholder in packaged anykernel.sh" >&2
+	exit 1
+fi
 
 echo "Built AnyKernel3 zip: ${ZIP_PATH} ($(stat -c '%s' "${ZIP_PATH}") bytes)"
 echo "Kernel string: ${KERNEL_STRING}"

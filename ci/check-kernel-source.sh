@@ -22,4 +22,22 @@ if [[ ! -L "${ROOT_DIR}/drivers/kernelsu" ]] ||
 	exit 1
 fi
 
-echo "BakaSU pin, SUSFS v2.3.0 version, and driver link checks passed."
+removed_symbols=(
+	susfs_parse_sus_path_app_strings
+	CMD_SUSFS_SET_SUS_PATH_UID_FILTER
+	susfs_add_sus_avd_allowed_by_type
+	susfs_add_sus_type
+)
+for sym in "${removed_symbols[@]}"; do
+	if grep -rn "${sym}" "${KSU_DIR}/kernel/" >/dev/null 2>&1; then
+		echo "BakaSU compat patch missing: found forbidden symbol ${sym}" >&2
+		exit 1
+	fi
+done
+
+if ! grep -q 'alloc_anon_inode' "${KSU_DIR}/kernel/infra/file_wrapper.c"; then
+	echo "BakaSU compat patch missing: file_wrapper.c does not use alloc_anon_inode" >&2
+	exit 1
+fi
+
+echo "BakaSU pin, compat patch, SUSFS v2.3.0 version, and driver link checks passed."

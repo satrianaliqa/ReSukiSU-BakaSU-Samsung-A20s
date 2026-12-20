@@ -67,9 +67,10 @@ jobs:
 
       - name: Validate build scripts
         run: |
+          sh -n anykernel/anykernel.sh
           bash -n build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
-            ci/build-anykernel.sh anykernel/anykernel.sh
+            ci/build-anykernel.sh
           shellcheck build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
             ci/build-anykernel.sh

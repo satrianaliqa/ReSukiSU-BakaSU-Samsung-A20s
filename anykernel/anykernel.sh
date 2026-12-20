@@ -1,7 +1,7 @@
-#!/bin/bash
+#!/sbin/sh
 ### AnyKernel3 Ramdisk Mod Script
 ## osm0sis @ xda-developers
-## Smart A20s installer with automatic Secure Check Fail (SignerVer02) fixer
+## Smart A20s installer with pure-POSIX Secure Check Fail (SignerVer02) fixer
 
 ### AnyKernel setup
 # global properties
@@ -19,6 +19,9 @@ device.name4=a20s_eur_open
 device.name5=SM-A207F
 device.name6=SM-A207M
 device.name7=SM-A2070
+device.name8=a20sub
+device.name9=a20szc
+device.name10=a20szh
 supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
@@ -27,8 +30,8 @@ supported.vendorpatchlevels=
 ### AnyKernel install
 ## boot files attributes
 boot_attributes() {
-set_perm_recursive 0 0 755 644 $RAMDISK/*;
-set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+set_perm_recursive 0 0 755 644 "$RAMDISK"/*;
+set_perm_recursive 0 0 750 750 "$RAMDISK"/init* "$RAMDISK"/sbin;
 } # end attributes
 
 # Auto-detect A20s boot partition path across recoveries (TWRP / OrangeFox / One UI)
@@ -44,19 +47,222 @@ for candidate in \
 done
 [ -n "$BLOCK" ] || BLOCK=/dev/block/bootdevice/by-name/boot
 
-block="$BLOCK";
-is_slot_device=0;
-ramdisk_compression=auto;
-patch_vbmeta_flag=auto;
-no_block_display=0;
-
 IS_SLOT_DEVICE=0;
 RAMDISK_COMPRESSION=auto;
 PATCH_VBMETA_FLAG=auto;
-NO_BLOCK_DISPLAY=0;
+NO_BLOCK_DISPLAY=1;
 
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh;
+
+# Pure-POSIX SignerVer02 / AVB footer fixer (replaces dynamic fixbootableimage ELF)
+# Byte-for-byte compatible with GalaxyA20s/A20s-Fix-Bootable-Image/TWRP/fixbootableimage.c
+_fb_read_hex_file() {
+  dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | od -An -tx1 | tr -d ' \n\r\t'
+}
+
+_fb_read_hex_part() {
+  _fb_r_blk=$(( $2 / 4096 ))
+  _fb_r_off=$(( $2 % 4096 ))
+  dd if="$1" bs=4096 skip="$_fb_r_blk" count=2 2>/dev/null | \
+    dd bs=1 skip="$_fb_r_off" count="$3" 2>/dev/null | \
+    od -An -tx1 | tr -d ' \n\r\t'
+}
+
+_fb_emit_u32_be() {
+  _fb_v="$1"
+  printf "\\$(printf '%03o' $(( (_fb_v / 16777216) % 256 )))\\$(printf '%03o' $(( (_fb_v / 65536) % 256 )))\\$(printf '%03o' $(( (_fb_v / 256) % 256 )))\\$(printf '%03o' $(( _fb_v % 256 )))"
+}
+
+_fb_u32_le_to_dec() {
+  _fb_h="$1"
+  _fb_b0="$(printf '%s' "$_fb_h" | cut -c1-2)"
+  _fb_b1="$(printf '%s' "$_fb_h" | cut -c3-4)"
+  _fb_b2="$(printf '%s' "$_fb_h" | cut -c5-6)"
+  _fb_b3="$(printf '%s' "$_fb_h" | cut -c7-8)"
+  echo $(( 0x${_fb_b3}${_fb_b2}${_fb_b1}${_fb_b0} ))
+}
+
+_fb_u32_be_to_dec() {
+  echo $(( 0x$1 ))
+}
+
+_fb_write_4k_block() {
+  _fb_wb_dev="$1"
+  _fb_wb_idx="$2"
+  _fb_wb_file="$3"
+  _fb_wb_sz="$(wc -c < "$_fb_wb_file" | tr -d ' \n\r\t')"
+  [ "$_fb_wb_sz" -eq 4096 ] || abort "FixBoot internal error: block size $_fb_wb_sz != 4096"
+  dd if="$_fb_wb_file" of="$_fb_wb_dev" bs=4096 seek="$_fb_wb_idx" count=1 conv=notrunc 2>/dev/null || \
+    abort "FixBoot failed writing block $_fb_wb_idx to $_fb_wb_dev"
+}
+
+_fb_patch_range_aligned() {
+  _fb_pr_dev="$1"
+  _fb_pr_off="$2"
+  _fb_pr_patch="$3"
+  _fb_pr_len="$4"
+  _fb_pr_work="$5"
+  _fb_pr_blk=$(( _fb_pr_off / 4096 ))
+  _fb_pr_boff=$(( _fb_pr_off % 4096 ))
+  _fb_pr_end=$(( _fb_pr_boff + _fb_pr_len ))
+
+  if [ "$_fb_pr_end" -le 4096 ]; then
+    dd if="$_fb_pr_dev" of="$_fb_pr_work/blk.bin" bs=4096 skip="$_fb_pr_blk" count=1 2>/dev/null || \
+      abort "FixBoot failed reading block $_fb_pr_blk"
+    {
+      dd if="$_fb_pr_work/blk.bin" bs=1 count="$_fb_pr_boff" 2>/dev/null
+      dd if="$_fb_pr_patch" bs=1 count="$_fb_pr_len" 2>/dev/null
+      dd if="$_fb_pr_work/blk.bin" bs=1 skip="$_fb_pr_end" count=$(( 4096 - _fb_pr_end )) 2>/dev/null
+    } > "$_fb_pr_work/blk_new.bin"
+    _fb_write_4k_block "$_fb_pr_dev" "$_fb_pr_blk" "$_fb_pr_work/blk_new.bin"
+  else
+    _fb_pr_len1=$(( 4096 - _fb_pr_boff ))
+    _fb_pr_len2=$(( _fb_pr_len - _fb_pr_len1 ))
+
+    dd if="$_fb_pr_dev" of="$_fb_pr_work/blk.bin" bs=4096 skip="$_fb_pr_blk" count=1 2>/dev/null || \
+      abort "FixBoot failed reading block $_fb_pr_blk"
+    {
+      dd if="$_fb_pr_work/blk.bin" bs=1 count="$_fb_pr_boff" 2>/dev/null
+      dd if="$_fb_pr_patch" bs=1 count="$_fb_pr_len1" 2>/dev/null
+    } > "$_fb_pr_work/blk_new.bin"
+    _fb_write_4k_block "$_fb_pr_dev" "$_fb_pr_blk" "$_fb_pr_work/blk_new.bin"
+
+    _fb_pr_blk2=$(( _fb_pr_blk + 1 ))
+    dd if="$_fb_pr_dev" of="$_fb_pr_work/blk.bin" bs=4096 skip="$_fb_pr_blk2" count=1 2>/dev/null || \
+      abort "FixBoot failed reading block $_fb_pr_blk2"
+    {
+      dd if="$_fb_pr_patch" bs=1 skip="$_fb_pr_len1" count="$_fb_pr_len2" 2>/dev/null
+      dd if="$_fb_pr_work/blk.bin" bs=1 skip="$_fb_pr_len2" count=$(( 4096 - _fb_pr_len2 )) 2>/dev/null
+    } > "$_fb_pr_work/blk_new.bin"
+    _fb_write_4k_block "$_fb_pr_dev" "$_fb_pr_blk2" "$_fb_pr_work/blk_new.bin"
+  fi
+}
+
+a20s_fix_boot_image() {
+  _fb_dev="$1"
+  _fb_work="$2"
+  _fb_part_expected=67108864
+  _fb_avb_size=64
+  _fb_sv2_size=512
+  _fb_android_magic="414e44524f494421"
+  _fb_avb_magic="41564266"
+  _fb_sv2_magic="5369676e65725665723032"
+
+  _fb_part_size=""
+  if [ -f "$_fb_dev" ]; then
+    _fb_part_size="$(wc -c < "$_fb_dev" | tr -d ' \n\r\t')"
+  elif command -v blockdev >/dev/null 2>&1; then
+    _fb_part_size="$(blockdev --getsize64 "$_fb_dev" 2>/dev/null || true)"
+  fi
+  if [ -z "$_fb_part_size" ]; then
+    _fb_real="$(readlink -f "$_fb_dev" 2>/dev/null || echo "$_fb_dev")"
+    _fb_base="$(basename "$_fb_real")"
+    if [ -r "/sys/class/block/$_fb_base/size" ]; then
+      _fb_secs="$(tr -d ' \n\r\t' < "/sys/class/block/$_fb_base/size")"
+      _fb_part_size=$(( _fb_secs * 512 ))
+    fi
+  fi
+  [ -n "$_fb_part_size" ] || abort "FixBoot: failed to determine size of $_fb_dev"
+  [ "$_fb_part_size" -eq "$_fb_part_expected" ] || \
+    abort "FixBoot: unexpected boot partition size $_fb_part_size (expected $_fb_part_expected)"
+
+  # Validate boot header magic and header_version == 1
+  dd if="$_fb_dev" of="$_fb_work/hdr.bin" bs=4096 count=1 2>/dev/null || \
+    abort "FixBoot: failed reading boot header"
+  _fb_magic="$(_fb_read_hex_file "$_fb_work/hdr.bin" 0 8)"
+  [ "$_fb_magic" = "$_fb_android_magic" ] || abort "FixBoot: not a valid Android boot image"
+  _fb_hdr_ver="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 40 4)")"
+  [ "$_fb_hdr_ver" -eq 1 ] || abort "FixBoot: unexpected boot header version $_fb_hdr_ver"
+
+  # Read last 4096-byte block of the 64 MiB boot partition
+  _fb_last_blk=$(( _fb_part_size / 4096 - 1 ))
+  dd if="$_fb_dev" of="$_fb_work/tail.bin" bs=4096 skip="$_fb_last_blk" count=1 2>/dev/null || \
+    abort "FixBoot: failed reading boot partition tail"
+
+  # Prepare 512-byte SignerVer02 block
+  {
+    printf 'SignerVer02'
+    dd if=/dev/zero bs=1 count=501 2>/dev/null
+  } > "$_fb_work/sv2.bin"
+
+  _fb_tail_magic="$(_fb_read_hex_file "$_fb_work/tail.bin" 4032 4)"
+  if [ "$_fb_tail_magic" != "$_fb_avb_magic" ]; then
+    ui_print "  [*] Adding SignerVer02 magic & AVB footer..."
+    _fb_nz="$(dd if="$_fb_work/tail.bin" bs=1 skip=3520 count=576 2>/dev/null | tr -d '\000' | wc -c | tr -d ' \n\r\t')"
+    [ "$_fb_nz" -eq 0 ] || abort "FixBoot: not enough zero padding at end of boot partition"
+
+    _fb_orig_new=$(( _fb_part_size - _fb_avb_size ))
+    {
+      dd if="$_fb_work/tail.bin" bs=1 count=3520 2>/dev/null
+      cat "$_fb_work/sv2.bin"
+      printf 'AVBf'
+      _fb_emit_u32_be 1
+      _fb_emit_u32_be 0
+      _fb_emit_u32_be 0
+      _fb_emit_u32_be "$_fb_orig_new"
+      dd if=/dev/zero bs=1 count=44 2>/dev/null
+    } > "$_fb_work/tail_new.bin"
+    _fb_write_4k_block "$_fb_dev" "$_fb_last_blk" "$_fb_work/tail_new.bin"
+  else
+    ui_print "  [*] Found AVB footer."
+    _fb_vmaj="$(_fb_u32_be_to_dec "$(_fb_read_hex_file "$_fb_work/tail.bin" 4036 4)")"
+    _fb_vmin="$(_fb_u32_be_to_dec "$(_fb_read_hex_file "$_fb_work/tail.bin" 4040 4)")"
+    [ "$_fb_vmaj" -eq 1 ] && [ "$_fb_vmin" -eq 0 ] || \
+      abort "FixBoot: unexpected AVB footer version $_fb_vmaj.$_fb_vmin"
+
+    _fb_orig_hi="$(_fb_read_hex_file "$_fb_work/tail.bin" 4044 4)"
+    [ "$_fb_orig_hi" = "00000000" ] || abort "FixBoot: AVB original_image_size out of range"
+    _fb_orig_sz="$(_fb_u32_be_to_dec "$(_fb_read_hex_file "$_fb_work/tail.bin" 4048 4)")"
+    _fb_max_orig=$(( _fb_part_size - _fb_avb_size ))
+    [ "$_fb_orig_sz" -ge "$_fb_sv2_size" ] && [ "$_fb_orig_sz" -le "$_fb_max_orig" ] || \
+      abort "FixBoot: invalid AVB original_image_size $_fb_orig_sz"
+
+    _fb_chk_off=$(( _fb_orig_sz - _fb_sv2_size ))
+    _fb_cur_sv2="$(_fb_read_hex_part "$_fb_dev" "$_fb_chk_off" 11)"
+    if [ "$_fb_cur_sv2" = "$_fb_sv2_magic" ]; then
+      ui_print "- SignerVer02 already present; no extra write needed."
+      rm -f "$_fb_work/hdr.bin" "$_fb_work/tail.bin" "$_fb_work/tail_new.bin" \
+        "$_fb_work/sv2.bin" "$_fb_work/blk.bin" "$_fb_work/blk_new.bin"
+      return 0
+    fi
+
+    _fb_space=$(( _fb_max_orig - _fb_orig_sz ))
+    [ "$_fb_space" -ge "$_fb_sv2_size" ] || \
+      abort "FixBoot: not enough space between boot image & AVB footer"
+
+    ui_print "  [*] Adding SignerVer02 magic & updating AVB footer..."
+    _fb_patch_range_aligned "$_fb_dev" "$_fb_orig_sz" "$_fb_work/sv2.bin" "$_fb_sv2_size" "$_fb_work"
+
+    # Re-read last block in case SignerVer02 patch overlapped the final 4 KiB block
+    dd if="$_fb_dev" of="$_fb_work/tail.bin" bs=4096 skip="$_fb_last_blk" count=1 2>/dev/null || \
+      abort "FixBoot: failed re-reading boot partition tail"
+
+    _fb_orig_new=$(( _fb_orig_sz + _fb_sv2_size ))
+    {
+      dd if="$_fb_work/tail.bin" bs=1 count=4044 2>/dev/null
+      _fb_emit_u32_be 0
+      _fb_emit_u32_be "$_fb_orig_new"
+      dd if="$_fb_work/tail.bin" bs=1 skip=4052 count=44 2>/dev/null
+    } > "$_fb_work/tail_new.bin"
+    _fb_write_4k_block "$_fb_dev" "$_fb_last_blk" "$_fb_work/tail_new.bin"
+  fi
+
+  # Post-write verification
+  dd if="$_fb_dev" of="$_fb_work/tail.bin" bs=4096 skip="$_fb_last_blk" count=1 2>/dev/null || \
+    abort "FixBoot: failed verifying boot partition tail"
+  [ "$(_fb_read_hex_file "$_fb_work/tail.bin" 4032 4)" = "$_fb_avb_magic" ] || \
+    abort "FixBoot: AVB footer verification failed"
+  _fb_ver_orig="$(_fb_u32_be_to_dec "$(_fb_read_hex_file "$_fb_work/tail.bin" 4048 4)")"
+  _fb_ver_off=$(( _fb_ver_orig - _fb_sv2_size ))
+  [ "$(_fb_read_hex_part "$_fb_dev" "$_fb_ver_off" 11)" = "$_fb_sv2_magic" ] || \
+    abort "FixBoot: SignerVer02 verification failed"
+
+  sync
+  rm -f "$_fb_work/hdr.bin" "$_fb_work/tail.bin" "$_fb_work/tail_new.bin" \
+    "$_fb_work/sv2.bin" "$_fb_work/blk.bin" "$_fb_work/blk_new.bin"
+  ui_print "- FixBoot applied and verified automatically!"
+}
 
 # boot install
 # Use split_boot & flash_boot to skip ramdisk unpack/repack for SAR / non-ramdisk boot image
@@ -64,46 +270,10 @@ ui_print "- Target boot partition: $BLOCK";
 split_boot;
 flash_boot;
 
-# Smart SignerVer02 / AVB footer fixer (replaces separate FixBootImage.zip)
-FIXBOOT="$BIN/fixbootableimage";
-if [ -f "$FIXBOOT" ]; then
-  chmod 755 "$FIXBOOT";
-  ui_print " ";
-  ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
+# Free AK3 temp files before running in-place SignerVer02 / AVB footer fix
+rm -rf "$AKHOME/boot.img" "$AKHOME/boot-new.img" "$AKHOME/split_img" "$AKHOME/Image.gz-dtb";
 
-  # Free split_boot copy before dumping the flashed partition for verification
-  rm -f "$AKHOME/boot.img" "$AKHOME/new-boot.img";
-
-  TMP_BOOT="$AKHOME/a20s_boot_fix.img";
-  FIXBOOT_LOG="$AKHOME/fixboot.log";
-
-  dd if="$BLOCK" of="$TMP_BOOT" bs=512K || abort "Failed to dump $BLOCK for fixboot check";
-
-  "$FIXBOOT" "$TMP_BOOT" > "$FIXBOOT_LOG" 2>&1;
-  fb_rc=$?;
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] && ui_print "  [*] $line";
-  done < "$FIXBOOT_LOG";
-
-  if [ "$fb_rc" -ne 0 ]; then
-    rm -f "$TMP_BOOT" "$FIXBOOT_LOG";
-    abort "fixbootableimage failed (exit $fb_rc)";
-  fi
-
-  if grep -qi "already present" "$FIXBOOT_LOG"; then
-    ui_print "- SignerVer02 already present; no extra write needed.";
-  else
-    ui_print "- Writing SignerVer02-fixed boot image to $BLOCK...";
-    dd if="$TMP_BOOT" of="$BLOCK" bs=512K || {
-      rm -f "$TMP_BOOT" "$FIXBOOT_LOG";
-      abort "Failed to flash fixed boot image to $BLOCK";
-    };
-    sync;
-    ui_print "- FixBoot applied automatically!";
-  fi
-
-  rm -f "$TMP_BOOT" "$FIXBOOT_LOG";
-else
-  ui_print "[!] WARNING: tools/fixbootableimage missing; flash FixBootImage.zip manually if needed.";
-fi
+ui_print " ";
+ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
+a20s_fix_boot_image "$BLOCK" "$AKHOME";
 ## end boot install
