@@ -240,7 +240,9 @@ void egis_irq_enable(bool irq_wake,bool enable)
 		}
 	}
 	desc = irq_to_desc(gpio_irq);
-	DEBUG_PRINT("irq_type = %d, g_data->irq_enable_flag = %d,desc->depth = %d\n",irq_wake,g_data->irq_enable_flag,desc->depth);
+	if (desc)
+		DEBUG_PRINT("irq_type = %d, g_data->irq_enable_flag = %d,desc->depth = %d\n",
+			    irq_wake, g_data->irq_enable_flag, desc->depth);
 	spin_unlock_irqrestore(&g_data->irq_lock, nIrqFlag);
 }
 
@@ -316,12 +318,14 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 		if (status < 0) {
 			pr_err("%s gpio_direction_input IRQ failed\n",
 				__func__);
+			gpio_free(etspi->irqPin);
 			goto done;
 		}
 		gpio_irq = gpio_to_irq(etspi->irqPin);
 		if (gpio_irq < 0) {
 			DEBUG_PRINT("%s gpio_to_irq failed\n", __func__);
 			status = gpio_irq;
+			gpio_free(etspi->irqPin);
 			goto done;
 		}
 
@@ -352,15 +356,18 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 			if (err) {
 				pr_err("request_irq failed==========%s,%d\n", __func__, __LINE__);
 			}
+		} else {
+			pr_err("%s invalid int_mode %d\n", __func__, int_mode);
+			err = -EINVAL;
 		}
 		DEBUG_PRINT("[Interrupt_Init]:gpio_to_irq return: %d\n", gpio_irq);
 		DEBUG_PRINT("[Interrupt_Init]:request_irq return: %d\n", err);
-		/* disable_irq_nosync(gpio_irq); */
-		//spin_lock_irq(&interrupt_lock);
+		if (err) {
+			gpio_free(etspi->irqPin);
+			status = err;
+			goto done;
+		}
 		fps_ints.drdy_irq_flag = DRDY_IRQ_ENABLE;
-		enable_irq_wake(gpio_irq);
-		enable_irq(gpio_irq);
-		//spin_unlock_irq(&interrupt_lock);
 		egis_irq_enable(1,1);
 		request_irq_done = 1;
 	}
@@ -377,7 +384,7 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 	#endif
 done:
 	
-	return 0;
+	return status;
 }
 
 /*

@@ -264,6 +264,37 @@ a20s_fix_boot_image() {
   ui_print "- FixBoot applied and verified automatically!"
 }
 
+# Install smart Keymaster 4.0 HMAC agreement helper for FBE-disabled users
+a20s_install_keymaster_hmac_fix() {
+  if [ ! -d /data/adb ] || [ ! -w /data/adb ]; then
+    ui_print "- Skipping Keymaster HMAC boot helper (/data/adb not writable in recovery)."
+    return 0
+  fi
+  mkdir -p /data/adb/service.d
+  cat << 'EOF' > /data/adb/service.d/10-keymaster-hmac.sh
+#!/system/bin/sh
+# Only needed when FBE encryption is disabled (ro.crypto.state != encrypted);
+# otherwise vold performs Keymaster 4.0 HMAC key agreement during boot.
+[ "$(getprop ro.crypto.state)" = "encrypted" ] && exit 0
+i=0
+while [ $i -lt 30 ]; do
+  pidof android.hardware.keymaster@4.0-service-qti >/dev/null 2>&1 && break
+  sleep 1
+  i=$((i + 1))
+done
+if [ -x /system/bin/wait_for_keymaster ]; then
+  /system/bin/wait_for_keymaster >/dev/null 2>&1
+  stop vendor.fps_hal
+  stop vendor.faces_hal
+  sleep 1
+  start vendor.fps_hal
+  start vendor.faces_hal
+fi
+EOF
+  chmod 0755 /data/adb/service.d/10-keymaster-hmac.sh
+  ui_print "- Installed smart Keymaster HMAC boot helper (active only if FBE disabled)."
+}
+
 # boot install
 # Use split_boot & flash_boot to skip ramdisk unpack/repack for SAR / non-ramdisk boot image
 ui_print "- Target boot partition: $BLOCK";
@@ -276,4 +307,5 @@ rm -rf "$AKHOME/boot.img" "$AKHOME/boot-new.img" "$AKHOME/split_img" "$AKHOME/Im
 ui_print " ";
 ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
 a20s_fix_boot_image "$BLOCK" "$AKHOME";
+a20s_install_keymaster_hmac_fix;
 ## end boot install
