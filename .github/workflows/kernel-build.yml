@@ -3,7 +3,7 @@ name: A20s kernel CI
 on:
   push:
     branches:
-      - "**"
+      - "main"
     paths-ignore:
       - "**.md"
       - ".github/copilot-instructions.md"
@@ -14,7 +14,7 @@ on:
       - ".github/workflows/sync-dev-to-main.yml"
   pull_request:
     branches:
-      - "**"
+      - "main"
     paths-ignore:
       - "**.md"
       - ".github/copilot-instructions.md"
