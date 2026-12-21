@@ -1,0 +1,70 @@
+name: Daily upstream check
+
+on:
+  schedule:
+    # 02:00 UTC = 09:00 WIB every day
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-upstream:
+    name: Check upstream updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/workflows/kernel-build.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Check BakaSU, SUSFS, and Samsung kernel upstreams
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          REPO="${GITHUB_REPOSITORY}"
+          PINNED_BAKASU=$(grep -oE '[0-9a-f]{40}' .github/workflows/kernel-build.yml | sed -n '2p' || true)
+          LATEST_BAKASU=$(git ls-remote https://github.com/Baka-SU/BakaSU.git HEAD | awk '{print $1}')
+          LATEST_BAKASU_TAG=$(gh api repos/Baka-SU/BakaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo "unknown")
+          LATEST_SUSFS=$(git ls-remote https://github.com/wxx9248/susfs4ksu.git refs/heads/kernel-4.9-v2.1 | awk '{print $1}' || true)
+          LATEST_SAMSUNG=$(git ls-remote https://github.com/satrianaliqa/android_kernel_samsung_a20s.git HEAD | awk '{print $1}' || true)
+
+          echo "Pinned BakaSU : ${PINNED_BAKASU:-unknown}"
+          echo "Latest BakaSU : ${LATEST_BAKASU:-unknown} (release: ${LATEST_BAKASU_TAG})"
+          echo "Latest SUSFS  : ${LATEST_SUSFS:-unknown}"
+          echo "Latest Samsung: ${LATEST_SAMSUNG:-unknown}"
+
+          create_issue_if_missing() {
+            local title="$1"
+            local body="$2"
+            local existing
+            existing=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq 'length')
+            if [ "$existing" -eq 0 ]; then
+              gh issue create --repo "$REPO" --title "$title" --body "$body"
+              echo "Created issue: $title"
+            else
+              echo "Issue already open: $title"
+            fi
+          }
+
+          if [ -n "${PINNED_BAKASU:-}" ] && [ -n "${LATEST_BAKASU:-}" ] && [ "$PINNED_BAKASU" != "$LATEST_BAKASU" ]; then
+            SHORT_NEW="${LATEST_BAKASU:0:8}"
+            SHORT_OLD="${PINNED_BAKASU:0:8}"
+            create_issue_if_missing \
+              "[upstream] BakaSU update available: ${SHORT_NEW} (${LATEST_BAKASU_TAG})" \
+              "New upstream commit detected in **Baka-SU/BakaSU**.\n\n- Pinned in \`kernel-build.yml\`: \`${PINNED_BAKASU}\` (\`${SHORT_OLD}\`)\n- Latest upstream HEAD: \`${LATEST_BAKASU}\` (\`${SHORT_NEW}\`)\n- Latest release tag: \`${LATEST_BAKASU_TAG}\`\n\nPlease review changes and test on branch \`dev\` before syncing to \`main\`."
+          fi
+
+          if [ -n "${LATEST_SUSFS:-}" ]; then
+            echo "SUSFS 4.9-v2.1 HEAD: ${LATEST_SUSFS}"
+          fi
+          if [ -n "${LATEST_SAMSUNG:-}" ]; then
+            echo "Samsung A20s kernel HEAD: ${LATEST_SAMSUNG}"
+          fi

@@ -1,0 +1,126 @@
+# AGENTS.md — ReSukiSU-BakaSU-Samsung-A20s
+
+Comprehensive guide for AI coding agents working on **`satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s`**. Read this before making any edits, opening PRs, or merging between branches.
+
+---
+
+## 1. Project Identity & Target Hardware
+- **Repository**: `https://github.com/satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s`
+- **Device**: Samsung Galaxy A20s (`SM-A207F`, codename `a20s`)
+- **SoC / Platform**: Qualcomm Snapdragon 450 (`sdm450` / `msm8953`, ARM64, non-GKI)
+- **Stock Firmware Target**: Android 11, One UI 3.1 (`A207FXXS5CWF1`)
+- **Kernel Version**: Linux **4.9.227** (do **not** bump version string; preserves `vermagic` for stock vendor modules like `wlan.ko`)
+- **Root Stack**: **BakaSU (ReSukiSU)** (`Baka-SU/BakaSU`, pinned commit in `.github/workflows/kernel-build.yml`) + **SUSFS v2.3.0** (`wxx9248/susfs4ksu`, branch `kernel-4.9-v2.1`)
+- **Reference Upstream Kernel**: `satrianaliqa/android_kernel_samsung_a20s`
+- **Toolchain**: Pinned LLVM/Clang 10.0.6 + GCC 4.9 (`GoRhanHee/aarch64-android-4.9_llvm-10.0`, commit `bcb3006aae23242802deb6b7410c00a8f78f64f1`)
+
+---
+
+## 2. Branch Strategy & Release Pipeline
+
+| Branch | Role | Required Config Flags |
+| --- | --- | --- |
+| `dev` | Active development, debugging, hardware testing | `CONFIG_KSU_DEBUG=y`<br>`CONFIG_KSU_SUSFS_ENABLE_LOG=y`<br>`# CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is not set` |
+| `main` | Production builds & autonomous GitHub Releases | `# CONFIG_KSU_DEBUG is not set`<br>`# CONFIG_KSU_SUSFS_ENABLE_LOG is not set`<br>`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y` |
+
+### Rules for Syncing & Releases
+1. Always implement fixes and features on **`dev`** first, verify CI is green, and test on real hardware when possible.
+2. Never merge `dev`'s debug config flags into `main`.
+3. Use `.github/workflows/sync-dev-to-main.yml` (manual `workflow_dispatch`, button **`Sync dev → main & Release`**) to merge `dev` → `main` while automatically preserving `main`'s non-debug config.
+4. Pushing to `main` triggers `.github/workflows/kernel-build.yml`, which:
+   - Compiles the kernel (`JOBS=4`) and verifies `out/Image.gz-dtb` + built-in modules.
+   - Packages the **AnyKernel3** flashable `.zip` (`A20s-BakaSU-SUSFS-v2.3.0-*.zip`).
+   - Fetches the latest official **`Baka-SU/BakaSU`** ARM64 release APK (`BakaSU_*_arm64-v8a-release.apk`).
+   - Generates a SLSA build provenance attestation (`actions/attest-build-provenance@v2` → `release-attestation.json`).
+   - Publishes a clean GitHub Release with `RELEASE_NOTES.md` (no clutter files).
+
+---
+
+## 3. Repository Layout & Key Files
+
+| Path | Purpose |
+| --- | --- |
+| `arch/arm64/configs/a20s_eur_open_defconfig` | Kernel defconfig (source of truth for `dev` vs `main` debug flags and defaults) |
+| `build_kernel.sh` | Top-level kernel build script |
+| `patches/bakasu-susfs-v2.3.0-compat.patch` | Compatibility patch applied to `Baka-SU/BakaSU` at CI build time for SUSFS v2.3.0 on 4.9 |
+| `ci/check-kernel-source.sh` | Pre-build source & KSU/SUSFS symlink guard |
+| `ci/check-kernel-config.sh` | Enforces required defconfig flags (`CONFIG_DEFAULT_BBR=y`, `CONFIG_DEFAULT_NOOP=y`, etc.) |
+| `ci/check-kernel-image.sh` | Verifies compiled `out/Image.gz-dtb` |
+| `ci/build-anykernel.sh` | Packages AnyKernel3 flashable zip |
+| `anykernel/anykernel.sh` | Flasher script; includes `a20s_install_boot_helpers()` for optional `/data/adb/service.d` helpers |
+| `.github/workflows/kernel-build.yml` | Main CI build, attestation, and autonomous release workflow |
+| `.github/workflows/sync-dev-to-main.yml` | Manual autonomous `dev` → `main` merge & release trigger |
+| `.github/workflows/daily-upstream-check.yml` | Daily cron (09:00 WIB) checking `Baka-SU/BakaSU`, `susfs4ksu`, and Samsung kernel upstreams |
+| `.github/dependabot.yml` | Daily automated PRs for `github-actions` updates |
+| `.github/copilot-instructions.md` | Concise rules for GitHub Copilot Coding Agent & Code Review |
+
+---
+
+## 4. Critical Engineering History & Fixes (Do Not Regress!)
+
+These bugs were discovered through deep static audits and live hardware debugging on `SM-A207F` (`R9CMB051Z4J`). **Do not revert or re-introduce them.**
+
+### 4.1 Binder `sync_file` FD Leak → `reboot,rescueparty`
+- **File**: `drivers/android/binder.c` (`binder_transaction_buffer_release()`, `case BINDER_TYPE_FDA:`)
+- **History**: An earlier Wave 2 patch added `if (!is_failure) break;`, which skipped `task_close_fd(proc, fd)` on normal `BC_FREE_BUFFER`. `surfaceflinger` leaked `anon_inode:sync_file` FDs up to the 32,768 limit → `kgsl_add_fence_event: -24 (-EMFILE)` → `com.android.systemui` crash loop → `reboot,rescueparty`.
+- **Rule**: Keep CVE-2020-0041 bounds & alignment checks (`parent->buffer < buffer->user_data`, `IS_ALIGNED`), **never** skip FD release when `!is_failure`.
+- **Verified live**: `surfaceflinger` (~85 FDs) and `graphics.composer` (~50 FDs) stay completely flat over time.
+
+### 4.2 Egis `et523` Fingerprint Driver & Keymaster HMAC (FBE Disabled)
+- **File**: `drivers/input/fingerprint/egis/et523.c`
+- **Kernel fixes**:
+  - Removed duplicate `enable_irq_wake` / `enable_irq` in `Interrupt_Init()` (fixed `WARNING: Unbalanced enable for IRQ 61`).
+  - Guarded `if (desc)` in `egis_irq_enable()`.
+  - Checked `err` and invalid `int_mode`, added `gpio_free()` cleanup.
+  - Fixed `etspi_enable_set()` to guard `!count` and return `count`.
+  - Guarded `FP_FREE_GPIO` with `if (request_irq_done)` → `free_irq(gpio_irq, etspi)` and reset `request_irq_done = 0` & `etspi->irq_enable_flag = 0`.
+- **Userspace root cause on FBE-disabled devices (`ro.crypto.state=unsupported`)**:
+  - `vold` skips `Keymaster::performHmacKeyAgreement()`, causing `keymaster64` TA to fail with `HMAC Key sharing parameters are not yet done` (`km_get_auth_token_key:624:-24`).
+  - `anykernel/anykernel.sh` installs `10-keymaster-hmac.sh` in `/data/adb/service.d/` (runs only when `ro.crypto.state != encrypted`), which invokes `/system/bin/wait_for_keymaster` and restarts `vendor.fps_hal` & `vendor.faces_hal`.
+- **Rule**: Keep this conditional helper; do not hardcode it to run on encrypted ROMs.
+
+### 4.3 Log Spam, `TAINT_WARN`, and Camera Leaks (Wave 4)
+- `net/netfilter/xt_connmark.c`: `knoxvpn_uidpid()` changed `pr_err` → `pr_debug(...\n)` (eliminated 7,495x/3min softirq log spam).
+- `drivers/input/misc/qpnp-power-on.c`: wrapped `sec_powerkey` creation in `if (sys_reset)` (eliminated duplicate sysfs `WARNING:` and `TAINT_WARN`).
+- `drivers/media/platform/msm/camera_v2/sensor/msm_sensor_driver.c`: `dcam_cal` mode `0664` → `0444`, removed leaked `kzalloc(sizeof(struct device))`, added `IS_ERR()` and `device_destroy()`/`class_destroy()`.
+- `drivers/media/platform/msm/camera_v2/sensor/flash/msm_flash.c`: same `struct device` leak & cleanup fix.
+
+### 4.4 Waves 1–3 Low-Level Fixes
+Hardened WireGuard NEON, SUSFS/VFS hooks, OverlayFS, SELinux, BakaSU compat patch, Binder, KGSL, FastRPC (`adsprpc`), `msm_ion`, SDCardFS, `sch_fq`, `tcp_bbr`, touchscreen drivers, Samsung BSP/debug, Wingtech monitor, and ARM64 perf.
+
+### 4.5 Universal Network & I/O Defaults
+- Enforced in `arch/arm64/configs/a20s_eur_open_defconfig` and `ci/check-kernel-config.sh`:
+  - `CONFIG_DEFAULT_BBR=y` (TCP congestion control defaults to `bbr`)
+  - `CONFIG_DEFAULT_NOOP=y` (I/O scheduler defaults to `noop`)
+- Note: `99-a20s-tune.sh` is safe for all users, while per-device spoofing scripts (`98-susfs-spoof.sh`, `susfs_fake_cmdline.txt`) are **intentionally excluded** from the repo and AnyKernel3 zip.
+
+---
+
+## 5. Verification Checklist for Agents
+
+Before committing or opening a PR:
+```bash
+# Validate shell scripts (matches CI)
+sh -n anykernel/anykernel.sh
+bash -n build_kernel.sh ci/check-kernel-config.sh \
+  ci/check-kernel-source.sh ci/check-kernel-image.sh \
+  ci/build-anykernel.sh
+shellcheck build_kernel.sh ci/check-kernel-config.sh \
+  ci/check-kernel-source.sh ci/check-kernel-image.sh \
+  ci/build-anykernel.sh
+```
+
+When verifying on live hardware (`SM-A207F` via ADB):
+- Check `surfaceflinger` / `graphics.composer` FD counts stay stable over 5+ seconds (no `sync_file` leak).
+- Check `dmesg` for `WARNING:` count (`0`), `knoxvpn` spam (`0`), and `tainted` (`4096` = only `wlan.ko`).
+- Verify `tcp_congestion_control=bbr`, `default_qdisc=fq`, I/O scheduler `[noop]`.
+- Verify fingerprint HAL health (`HAL deaths since last reboot: 0`).
+
+---
+
+## 6. Hard Prohibitions
+- **Never** change the Linux `4.9.227` version string / `vermagic`.
+- **Never** commit per-device identifiers (serial numbers, panel IDs, fake cmdlines, keyboxes).
+- **Never** re-introduce `if (!is_failure) break;` in `drivers/android/binder.c`.
+- **Never** push `dev` debug flags directly onto `main`.
+- **Never** remove checks from `ci/check-kernel-config.sh`, `ci/check-kernel-source.sh`, or `ci/check-kernel-image.sh` just to make CI pass.
