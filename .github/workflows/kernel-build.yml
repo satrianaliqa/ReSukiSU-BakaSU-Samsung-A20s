@@ -114,26 +114,8 @@ jobs:
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
             ci/build-anykernel.sh
 
-      - name: Configure and compile kernel
-        env:
-          JOBS: 4
-        run: ./build_kernel.sh
-
-      - name: Verify build artifacts
-        run: |
-          bash ci/check-kernel-image.sh out/Image.gz-dtb
-          test -s out/drivers/kernelsu/built-in.o
-          test -s out/fs/susfs.o
-          test -s out/drivers/net/wireguard/wireguard.o
-          test -s out/drivers/net/wireless/cnss_genl/built-in.o
-          test -s out/drivers/block/zram/zram.o
-          test -s out/fs/overlayfs/built-in.o
-          test -s out/.config
-          test -s out/vmlinux
-          test -s out/System.map
-          file out/Image.gz-dtb
-
-      - name: Package AnyKernel3 flashable zip
+      - name: Determine release version
+        id: version
         env:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
@@ -153,7 +135,34 @@ jobs:
               RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
             fi
           fi
-          RELEASE_VERSION="${RELEASE_TAG#v}" bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Using release tag: ${RELEASE_TAG}"
+
+      - name: Configure and compile kernel
+        env:
+          JOBS: 4
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+        run: ./build_kernel.sh
+
+      - name: Verify build artifacts
+        run: |
+          bash ci/check-kernel-image.sh out/Image.gz-dtb
+          test -s out/drivers/kernelsu/built-in.o
+          test -s out/fs/susfs.o
+          test -s out/drivers/net/wireguard/wireguard.o
+          test -s out/drivers/net/wireless/cnss_genl/built-in.o
+          test -s out/drivers/block/zram/zram.o
+          test -s out/fs/overlayfs/built-in.o
+          test -s out/.config
+          test -s out/vmlinux
+          test -s out/System.map
+          file out/Image.gz-dtb
+
+      - name: Package AnyKernel3 flashable zip
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+        run: bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
 
       - name: Upload kernel build artifacts
         uses: actions/upload-artifact@v4
@@ -171,7 +180,7 @@ jobs:
         if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
         run: |
           set -euo pipefail
           ZIP_PATH="$(find out -maxdepth 1 -name 'Samsung-A20s-*.zip' | head -n 1)"
@@ -190,23 +199,6 @@ jobs:
           APK_PATH="out/${APK_NAME}"
           curl -fsSL -L -o "$APK_PATH" "$APK_URL"
           unzip -tq "$APK_PATH"
-
-          # Determine SemVer tag
-          if [ -n "$INPUT_RELEASE_TAG" ]; then
-            RELEASE_TAG="$INPUT_RELEASE_TAG"
-          else
-            LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
-            if [ -z "$LATEST_TAG" ]; then
-              RELEASE_TAG="v1.0.000"
-            else
-              VER="${LATEST_TAG#v}"
-              MAJOR="${VER%%.*}"
-              REST="${VER#*.}"
-              MINOR="${REST%%.*}"
-              PATCH="${REST#*.}"
-              RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
-            fi
-          fi
 
           {
             echo "zip_path=${ZIP_PATH}"
