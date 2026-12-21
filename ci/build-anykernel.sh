@@ -42,7 +42,10 @@ if [[ -n "${RELEASE_VERSION:-}" ]]; then
 else
 	LATEST_TAG="$(git -C "${ROOT_DIR}" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
 	APP_VER="${LATEST_TAG#v}"
-	APP_VER="${APP_VER:-1.0.0}"
+	APP_VER="${APP_VER:-1.0.000}"
+fi
+if [[ "${APP_VER}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+	APP_VER="$(printf '%d.%d.%03d' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$((10#${BASH_REMATCH[3]}))")"
 fi
 KERNEL_STRING="${KSU_LABEL} + SUSFS ${SUSFS_VER}${DEBUG_LABEL} (SM-A207F/M/0)"
 ZIP_NAME="Samsung-A20s-${KSU_FLAVOR}-${APP_VER}${DEBUG_SUFFIX}-${SHORT_SHA}-flash.zip"
