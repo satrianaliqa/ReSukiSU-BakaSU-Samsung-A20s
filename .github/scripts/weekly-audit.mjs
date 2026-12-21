@@ -17,7 +17,7 @@ if (!AI_BASE_URL || !AI_API_KEY || !AI_MODEL) {
   process.exit(1);
 }
 
-const MAX_TOTAL_CHARS = Number(process.env.MAX_TOTAL_CHARS || 14000);
+const MAX_TOTAL_CHARS = Number(process.env.MAX_TOTAL_CHARS || 32000);
 const ALLOWED_EXT = new Set(['.c', '.h', '.S', '.sh', '.py', '.mjs', '.yml', '.yaml']);
 const IGNORE_DIRS = new Set([
   '.git',
@@ -153,6 +153,7 @@ function buildCodeContext(files, rootDir) {
   const others = shuffle(files.filter((f) => !isPriorityPath(f)));
   const ordered = [...priority, ...others];
   const chunks = [];
+  const sampledFiles = new Map();
   let totalChars = 0;
   let filesIncluded = 0;
 
@@ -170,12 +171,14 @@ function buildCodeContext(files, rootDir) {
       continue;
     }
 
+    const normalizedPath = relPath.split(path.sep).join('/');
     const numbered = formatWithLineNumbers(raw);
-    const block = `=== FILE: ${relPath} ===\n${numbered}\n`;
+    const block = `=== FILE: ${normalizedPath} ===\n${numbered}\n`;
 
     if (totalChars + block.length > MAX_TOTAL_CHARS) {
       if (filesIncluded === 0) {
         chunks.push(block.slice(0, MAX_TOTAL_CHARS));
+        sampledFiles.set(normalizedPath, raw);
         totalChars = MAX_TOTAL_CHARS;
         filesIncluded += 1;
       }
@@ -183,16 +186,23 @@ function buildCodeContext(files, rootDir) {
     }
 
     chunks.push(block);
+    sampledFiles.set(normalizedPath, raw);
     totalChars += block.length;
     filesIncluded += 1;
   }
 
-  return { context: chunks.join('\n'), filesIncluded, totalChars };
+  return { context: chunks.join('\n'), filesIncluded, totalChars, sampledFiles };
+}
+
+function stripJsonFences(text) {
+  const trimmed = String(text || '').trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
 }
 
 async function runAudit(codeContext, openIssues) {
   const systemPrompt = [
-    'You are a skeptical senior Linux kernel (4.9.227 ARM64) & systems engineer performing a weekly read-only code audit.',
+    'You are a skeptical senior Linux kernel (4.9.227 ARM64) & systems engineer performing Pass 1 (Constrained Extraction) of a weekly read-only code audit.',
     'Repository context:',
     '- Target: Samsung Galaxy A20s (SM-A207F, Qualcomm SDM450/MSM8953, non-GKI Android 11 One UI 3.1).',
     '- Stack: Linux 4.9.227 + BakaSU (ReSukiSU) + SUSFS v2.3.0.',
@@ -202,14 +212,13 @@ async function runAudit(codeContext, openIssues) {
     '  3. drivers/android/binder.c must ALWAYS release BINDER_TYPE_FDA FDs on BC_FREE_BUFFER.',
     '  4. arch/arm64/configs/a20s_eur_open_defconfig keeps CONFIG_DEFAULT_BBR=y and CONFIG_DEFAULT_NOOP=y.',
     'Audit rules:',
-    '- Report AT MOST 1 to 2 concrete, high-signal findings (real bugs, memory/FD/IRQ leaks, race conditions, security flaws, logic bugs, or clear dead code).',
+    '- EXPLICIT PERMISSION TO SAY NO: If the sampled code does not clearly contain a real, verifiable bug, return shouldCreateIssue: false. Do NOT speculate.',
+    '- Report AT MOST 1 concrete, high-signal finding (real bug, memory/FD/IRQ leak, race condition, security flaw, or clear logic bug).',
     '- STRICTLY DO NOT nitpick style, naming, comments, formatting, or speculative micro-optimizations.',
     '- STRICTLY DO NOT duplicate or overlap with any existing open issue listed by the user.',
-    '- Anti-hallucination rule: if verifying a finding requires macros, structs, or callers not visible in the provided snippet, DO NOT guess — set shouldCreateIssue: false and confidence: "low".',
-    '- Every finding MUST cite the exact file path, exact line number(s), concrete trigger/impact, and a minimal suggested fix direction.',
-    '- Only set shouldCreateIssue: true when confidence is "high" and the bug is verifiable from the visible code alone.',
+    '- You MUST include exact_quote: a literal, word-for-word line copied verbatim from the cited file (WITHOUT the line number prefix).',
     'Respond ONLY with a valid JSON object matching this exact schema:',
-    '{ "shouldCreateIssue": boolean, "confidence": "high" | "medium" | "low", "title": string, "body": string }',
+    '{ "shouldCreateIssue": boolean, "file_path": string, "line_number": number, "exact_quote": string, "title": string, "body": string }',
   ].join('\n');
 
   const issuesSection =
@@ -231,55 +240,79 @@ async function runAudit(codeContext, openIssues) {
 }
 
 async function callLLM(systemPrompt, userPrompt, temperature = 0.2) {
-  const res = await fetch(MODELS_API, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${AI_API_KEY}`,
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: AI_MODEL,
-      temperature,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
-  });
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const res = await fetch(MODELS_API, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AI_API_KEY}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: AI_MODEL,
+        temperature,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
 
-  if (!res.ok) {
-    throw new Error(`AI API returned HTTP ${res.status}`);
-  }
+    if (!res.ok) {
+      lastError = new Error(`AI API returned HTTP ${res.status}`);
+      if (attempt < 2) continue;
+      throw lastError;
+    }
 
-  const rawText = await res.text();
-  let data;
-  try {
-    data = JSON.parse(rawText);
-  } catch {
-    throw new Error(`AI API returned non-JSON response (HTTP ${res.status}, length ${rawText.length})`);
-  }
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error('Empty response from AI API');
-  }
+    const rawText = await res.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      lastError = new Error(`AI API returned non-JSON response (HTTP ${res.status}, length ${rawText.length})`);
+      if (attempt < 2) continue;
+      throw lastError;
+    }
+    const content = data?.choices?.[0]?.message?.content;
+    if (!content) {
+      lastError = new Error('Empty response from AI API');
+      if (attempt < 2) continue;
+      throw lastError;
+    }
 
-  return JSON.parse(content);
+    try {
+      return JSON.parse(stripJsonFences(content));
+    } catch {
+      lastError = new Error(`Model returned invalid JSON (attempt ${attempt})`);
+      if (attempt < 2) continue;
+      throw lastError;
+    }
+  }
+  throw lastError;
 }
 
-async function verifyFinding(passName, focusInstructions, codeContext, candidate) {
+async function runAdversarialCritic(codeContext, candidate) {
   const systemPrompt = [
-    `You are a strict devil's-advocate Linux kernel reviewer running ${passName}.`,
-    'Your ONLY job is to try to DISPROVE the candidate bug report below using the provided numbered source code.',
-    'If there is ANY doubt, any valid kernel idiom explaining the code, or any missing caller/macro/header context, set confirmed: false.',
-    focusInstructions,
+    'You are Pass 3 (Defense Attorney / Adversarial Critic) reviewing a candidate Linux 4.9.227 kernel bug report.',
+    'Your ONLY job is to argue AGAINST this finding and prove it is a FALSE_POSITIVE.',
+    'Look aggressively for:',
+    '- Standard Linux kernel idioms (list_entry() sentinel cursors for list_for_each_entry_continue*(), container_of(), RCU lifetimes, spinlock/mutex guards, ERR_PTR/IS_ERR, goto error paths).',
+    '- Upstream sanitization, bounds checks, or callers outside the visible snippet.',
+    '- Code paths unreachable or irrelevant on Samsung Galaxy A20s (SM-A207F, ARM64 Android 11).',
+    'Set final_verdict strictly to ONE enum value:',
+    '- "TRUE_POSITIVE": you tried hard to disprove it and could not; the bug is provable from the visible code alone.',
+    '- "FALSE_POSITIVE": the code is safe or explained by a valid kernel idiom.',
+    '- "UNABLE_TO_DETERMINE": verifying requires unseen callers, headers, macros, or Kconfig flags.',
     'Respond ONLY with a valid JSON object matching this exact schema:',
-    '{ "confirmed": boolean, "confidence": "high" | "medium" | "low", "reason": string }',
+    '{ "final_verdict": "TRUE_POSITIVE" | "FALSE_POSITIVE" | "UNABLE_TO_DETERMINE", "is_false_positive": boolean, "reasoning": string }',
   ].join('\n');
 
   const userPrompt = [
-    `Candidate title: ${candidate.title}`,
+    `File: ${candidate.file_path}:${candidate.line_number}`,
+    `Exact quote: ${candidate.exact_quote}`,
+    `Title: ${candidate.title}`,
     '',
     'Candidate body:',
     String(candidate.body || ''),
@@ -294,10 +327,10 @@ async function verifyFinding(passName, focusInstructions, codeContext, candidate
 async function createIssue(title, body, verificationNotes = []) {
   const notesSection =
     verificationNotes.length > 0
-      ? `\n\n### Multi-Pass Verification\n${verificationNotes.map((n) => `- ${n}`).join('\n')}`
+      ? `\n\n### 4-Stage Harness Verification\n${verificationNotes.map((n) => `- ${n}`).join('\n')}`
       : '';
   const footer =
-    `${notesSection}\n\n---\n_Issue ini dibuat secara otomatis oleh workflow audit kode mingguan **read-only** (\`weekly-code-audit.yml\`, 3-pass Hunter + 2x Verifier). Silakan verifikasi manual sebelum melakukan perubahan._`;
+    `${notesSection}\n\n---\n_Issue ini dibuat secara otomatis oleh workflow audit kode mingguan **read-only** (\`weekly-code-audit.yml\`, 4-stage harness: Constrained Hunt → Grounding Gate → Adversarial Critic → Enum Verdict). Silakan verifikasi manual sebelum melakukan perubahan._`;
 
   const res = await fetch(`${GITHUB_API}/repos/${REPO}/issues`, {
     method: 'POST',
@@ -330,7 +363,7 @@ async function main() {
   const openIssues = await fetchOpenIssues();
   console.log(`Loaded ${openIssues.length} open issues for deduplication.`);
 
-  const { context, filesIncluded, totalChars } = buildCodeContext(allFiles, rootDir);
+  const { context, filesIncluded, totalChars, sampledFiles } = buildCodeContext(allFiles, rootDir);
   console.log(`Selected ${filesIncluded} files (${totalChars} chars, limit ${MAX_TOTAL_CHARS}).`);
 
   if (!context) {
@@ -338,51 +371,44 @@ async function main() {
     return;
   }
 
-  // Pass 1: Hunter
+  // Stage 1: Constrained Extraction & Permission to Say No
   const result = await runAudit(context, openIssues);
-  const confidence = String(result?.confidence || 'low').toLowerCase();
   if (
     result?.shouldCreateIssue !== true ||
-    confidence !== 'high' ||
     typeof result.title !== 'string' ||
     !result.title.trim()
   ) {
-    console.log(`Pass 1 rejected (shouldCreateIssue=${result?.shouldCreateIssue}, confidence=${confidence}). Skipping issue creation.`);
+    console.log(`Stage 1 (Hunt): no concrete finding (shouldCreateIssue=${result?.shouldCreateIssue}). Skipping.`);
     return;
   }
-  console.log(`Pass 1 candidate (high): ${result.title.trim()}`);
+  console.log(`Stage 1 candidate: ${result.title.trim()}`);
 
-  // Pass 2: Linux kernel idiom & sentinel cursor verifier
-  const pass2 = await verifyFinding(
-    'Pass 2 (Kernel Idiom Verifier)',
-    'Specifically check for standard Linux 4.9 idioms that look like bugs to naive reviewers: list_entry() sentinel cursors for list_for_each_entry_continue*(), container_of(), RCU lifetimes, spinlock/mutex guards, ERR_PTR/IS_ERR, and error-path goto labels.',
-    context,
-    result
-  );
-  const p2Conf = String(pass2?.confidence || 'low').toLowerCase();
-  if (pass2?.confirmed !== true || p2Conf !== 'high') {
-    console.log(`Pass 2 rejected (confirmed=${pass2?.confirmed}, confidence=${p2Conf}): ${pass2?.reason || 'no reason'}`);
+  // Stage 2: Deterministic Grounding Gate (exact file & quote check)
+  const citedPath = String(result.file_path || '').trim();
+  const exactQuote = String(result.exact_quote || '').trim();
+  const fileRaw = sampledFiles.get(citedPath);
+  if (!fileRaw) {
+    console.log(`Stage 2 (Grounding Gate) REJECTED: file_path "${citedPath}" not in sampled batch.`);
     return;
   }
-  console.log(`Pass 2 confirmed (high): ${pass2?.reason || 'ok'}`);
+  if (!exactQuote || !fileRaw.includes(exactQuote)) {
+    console.log(`Stage 2 (Grounding Gate) REJECTED: exact_quote not found verbatim in ${citedPath}.`);
+    return;
+  }
+  console.log(`Stage 2 (Grounding Gate) PASSED: verified verbatim quote in ${citedPath}:${result.line_number || '?'}.`);
 
-  // Pass 3: Unseen caller / context & A20s reachability verifier
-  const pass3 = await verifyFinding(
-    'Pass 3 (Context & Reachability Verifier)',
-    'Specifically check whether this finding depends on unseen callers, headers, Kconfig flags, or macros not present in the snippet, or whether it is actually unreachable/irrelevant on Samsung Galaxy A20s (SM-A207F, ARM64 Android 11). If not 100% self-contained and verifiable from the snippet alone, reject it.',
-    context,
-    result
-  );
-  const p3Conf = String(pass3?.confidence || 'low').toLowerCase();
-  if (pass3?.confirmed !== true || p3Conf !== 'high') {
-    console.log(`Pass 3 rejected (confirmed=${pass3?.confirmed}, confidence=${p3Conf}): ${pass3?.reason || 'no reason'}`);
+  // Stage 3 & 4: Adversarial Refutation + Strict Verdict Enum Gate
+  const critic = await runAdversarialCritic(context, result);
+  const verdict = String(critic?.final_verdict || 'UNABLE_TO_DETERMINE').toUpperCase();
+  if (verdict !== 'TRUE_POSITIVE' || critic?.is_false_positive === true) {
+    console.log(`Stage 3/4 (Critic Gate) REJECTED: verdict=${verdict}, reason=${critic?.reasoning || 'none'}`);
     return;
   }
-  console.log(`Pass 3 confirmed (high): ${pass3?.reason || 'ok'}`);
+  console.log(`Stage 3/4 (Critic Gate) PASSED: verdict=${verdict}.`);
 
   const verificationNotes = [
-    `**Pass 2 (Kernel Idiom Verifier):** ${String(pass2?.reason || 'confirmed').trim()}`,
-    `**Pass 3 (Context & Reachability Verifier):** ${String(pass3?.reason || 'confirmed').trim()}`,
+    `**Stage 2 (Grounding Gate):** Verified verbatim quote in \`${citedPath}:${result.line_number || '?'}\`.`,
+    `**Stage 3/4 (Adversarial Critic):** \`${verdict}\` — ${String(critic?.reasoning || 'confirmed').trim()}`,
   ];
   const issue = await createIssue(result.title.trim(), String(result.body || '').trim(), verificationNotes);
   console.log(`Created verified issue #${issue.number}: ${issue.html_url}`);
