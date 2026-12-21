@@ -25,6 +25,25 @@ done
 
 mkdir -p "${OUT_DIR}"
 
+SHORT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short=8 HEAD 2>/dev/null || echo "local")"
+if [[ -n "${RELEASE_VERSION:-}" ]]; then
+	APP_VER="${RELEASE_VERSION#v}"
+else
+	LATEST_TAG="$(git -C "${ROOT_DIR}" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+	APP_VER="${LATEST_TAG#v}"
+	APP_VER="${APP_VER:-1.0.000}"
+fi
+if [[ "${APP_VER}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+	APP_VER="$(printf '%d.%d.%03d' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$((10#${BASH_REMATCH[3]}))")"
+fi
+
+# Embed neutral version + commit SHA into /proc/version (KBUILD_BUILD_HOST)
+# without altering UTS_RELEASE / vermagic or leaking root keywords.
+export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-builder}"
+export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-a20s-${APP_VER}-g${SHORT_SHA}}"
+
+echo "Kernel build identity: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}"
+
 make -C "${ROOT_DIR}" -j"${JOBS}" \
 	O="${OUT_DIR}" \
 	DTC_EXT="${ROOT_DIR}/tools/dtc" \
