@@ -1,0 +1,39 @@
+name: Weekly read-only AI code audit
+
+on:
+  schedule:
+    # 02:00 UTC = 09:00 WIB every Monday
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  models: read
+
+concurrency:
+  group: weekly-code-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Read-only AI code audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository (dev branch)
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run weekly code audit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node .github/scripts/weekly-audit.mjs
