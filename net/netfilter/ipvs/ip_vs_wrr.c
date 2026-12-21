@@ -119,7 +119,11 @@ static int ip_vs_wrr_init_svc(struct ip_vs_service *svc)
 	if (mark == NULL)
 		return -ENOMEM;
 
-	mark->cl = list_entry(&svc->destinations, struct ip_vs_dest, n_list);
+	if (list_empty(&svc->destinations))
+		mark->cl = NULL;
+	else
+		mark->cl = list_entry(&svc->destinations, struct ip_vs_dest,
+				      n_list);
 	mark->di = ip_vs_wrr_gcd_weight(svc);
 	mark->mw = ip_vs_wrr_max_weight(svc) - (mark->di - 1);
 	mark->cw = mark->mw;
@@ -174,7 +178,7 @@ ip_vs_wrr_schedule(struct ip_vs_service *svc, const struct sk_buff *skb,
 	spin_lock_bh(&svc->sched_lock);
 	dest = mark->cl;
 	/* No available dests? */
-	if (mark->mw == 0)
+	if (!dest || mark->mw == 0)
 		goto err_noavail;
 	last = dest;
 	/* Stop only after all dests were checked for weight >= 1 (last pass) */
