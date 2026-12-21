@@ -1017,6 +1017,8 @@ static ssize_t enable_regulators_store(struct device *dev,
 static DEVICE_ATTR_RW(enable_regulators);
 
 #ifdef CONFIG_TOUCHSCREEN_TID_OPENSHORT_TEST
+static DEFINE_MUTEX(ini_name_lock);
+
 static ssize_t ini_file_name_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t count)
@@ -1029,6 +1031,7 @@ static ssize_t ini_file_name_store(struct device *dev,
 	if (!name)
 		return -ENOMEM;
 
+	mutex_lock(&ini_name_lock);
 	if (tid->p->ini_def_name)
 		devm_kfree(dev, (void *)tid->p->ini_def_name);
 	tid->p->ini_def_name = name;
@@ -1044,6 +1047,7 @@ static ssize_t ini_file_name_store(struct device *dev,
 		tid->p->ini_def_name = NULL;
 		name = "default setting";
 	}
+	mutex_unlock(&ini_name_lock);
 	dev_dbg(dev, "modify ini file name to '%s'\n", name);
 
 	return count;
@@ -1088,12 +1092,14 @@ static ssize_t open_short_test_store(struct device *dev,
 		*c = '\0';
 	name[count] = 0;
 
+	mutex_lock(&ini_name_lock);
 	orig_name = tid->p->ini_def_name;
 	tid->p->ini_def_name = name;
 
 	ret = open_short_test(dev, false);
 
 	tid->p->ini_def_name = orig_name;
+	mutex_unlock(&ini_name_lock);
 	kfree(name);
 
 	if (ret < 0)
@@ -1126,7 +1132,7 @@ static ssize_t pull_ini(struct device *dev, const char *path)
 	int ret;
 	const struct firmware *fw;
 
-	get_ini_name(dev, name, PAGE_SIZE);
+	get_ini_name(dev, name, sizeof(name));
 	ret = request_firmware_direct(&fw, name, dev);
 	if (ret)
 		return ret;
@@ -1175,7 +1181,7 @@ static ssize_t pull_ini_show(struct device *dev, struct device_attribute *attr,
 	char path[128];
 	int ret;
 
-	get_ini_name(dev, name, PAGE_SIZE);
+	get_ini_name(dev, name, sizeof(name));
 	snprintf(path, sizeof(path), "%s%s", INI_PULL_PATH_PREFIX, name);
 
 	ret = pull_ini(dev, path);

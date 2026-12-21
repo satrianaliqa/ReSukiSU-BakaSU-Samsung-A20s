@@ -2839,6 +2839,9 @@ static int do_add_mount(struct mount *newmnt, struct path *path, int mnt_flags)
 	int err;
 
 	mnt_flags &= ~MNT_INTERNAL_FLAGS;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	mnt_flags &= ~VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
+#endif
 
 	mp = lock_mount(path);
 	if (IS_ERR(mp))
@@ -3900,10 +3903,15 @@ int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt)
 	struct mount *mnt = orig_mnt;
 	int mnt_id;
 
+	if (unlikely(!mnt))
+		return 0;
+	if (likely(mnt->mnt_id < DEFAULT_KSU_MNT_ID))
+		return mnt->mnt_id;
+
 	lock_mount_hash();
 	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent &&
 			mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent) { }
-	mnt_id = mnt->mnt_id;
+	mnt_id = mnt ? mnt->mnt_id : 0;
 	unlock_mount_hash();
 	return mnt_id;
 }

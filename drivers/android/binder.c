@@ -2544,9 +2544,19 @@ static void binder_transaction_buffer_release(struct binder_proc *proc,
 			 * Convert the address to an offset relative to
 			 * the base of the transaction buffer.
 			 */
+			if ((uintptr_t)parent->buffer < (uintptr_t)buffer->user_data) {
+				pr_err("transaction release %d bad parent buffer\n",
+				       debug_id);
+				continue;
+			}
 			fda_offset =
 			    (parent->buffer - (uintptr_t)buffer->user_data) +
 			    fda->parent_offset;
+			if (!IS_ALIGNED(fda_offset, sizeof(u32))) {
+				pr_err("transaction release %d unaligned fda offset %llu\n",
+				       debug_id, (u64)fda_offset);
+				continue;
+			}
 			for (fd_index = 0; fd_index < fda->num_fds;
 			     fd_index++) {
 				u32 fd;
@@ -2900,7 +2910,8 @@ static int binder_fixup_parent(struct binder_transaction *t,
 	}
 
 	if (parent->length < sizeof(binder_uintptr_t) ||
-	    bp->parent_offset > parent->length - sizeof(binder_uintptr_t)) {
+	    bp->parent_offset > parent->length - sizeof(binder_uintptr_t) ||
+	    !IS_ALIGNED(bp->parent_offset, sizeof(u32))) {
 		/* No space for a pointer here! */
 		binder_user_error("%d:%d got transaction with invalid parent offset\n",
 				  proc->pid, thread->pid);

@@ -134,6 +134,7 @@ static struct boot_event boot_initcall[] = {
 	{0, EVT_INVALID, NULL,}
 };
 
+static DEFINE_SPINLOCK(boot_stat_lock);
 static int num_events;
 static int boot_events_seq[NUM_BOOT_EVENTS];
 
@@ -413,14 +414,21 @@ void sec_boot_stat_record_systemserver(const char *c)
 void sec_boot_stat_record(int idx, int time)
 {
 	u64 t;
+	unsigned long flags;
 
+	if (idx < 0 || idx >= NUM_BOOT_EVENTS)
+		return;
+
+	spin_lock_irqsave(&boot_stat_lock, flags);
 	boot_events[idx].time = time;
-	if(idx >= SYSTEM_START_INIT_PROCESS && idx < NUM_BOOT_EVENTS) {
+	if (idx >= SYSTEM_START_INIT_PROCESS && idx < NUM_BOOT_EVENTS) {
 		t = local_clock();
 		do_div(t, 1000000ULL);
 		boot_events[idx].ktime = (unsigned int)t;
 	}
-	boot_events_seq[num_events++] = idx;
+	if (num_events < NUM_BOOT_EVENTS)
+		boot_events_seq[num_events++] = idx;
+	spin_unlock_irqrestore(&boot_stat_lock, flags);
 }
 
 void sec_boot_stat_add(const char *c)
@@ -534,7 +542,8 @@ static ssize_t store_boot_stat(struct device *dev,
 				const char *buf, size_t count)
 {
 	if (!strncmp(buf, "!@Boot: start init process",
-		     strlen("!@Boot: start init process")))
+		     strlen("!@Boot: start init process")) &&
+	    !boot_events[SYSTEM_START_INIT_PROCESS].time)
 		sec_boot_stat_record(SYSTEM_START_INIT_PROCESS,
 				get_boot_stat_time());
 
@@ -568,6 +577,7 @@ static int __init sec_bsp_init(void)
 {
 	int err;
 	struct proc_dir_entry *entry;
+	struct proc_dir_entry *sr_entry;
 
 	entry = proc_create("boot_stat", 0444, NULL,
 				&sec_boot_stat_proc_fops);
@@ -592,9 +602,9 @@ static int __init sec_bsp_init(void)
 	}
 
 	/* Power State Logging */
-	entry = proc_create("suspend_resume", 0444, NULL,
+	sr_entry = proc_create("suspend_resume", 0444, NULL,
 			&sec_suspend_resume_proc_fops);
-	if (unlikely(!entry)) {
+	if (unlikely(!sr_entry)) {
 		err =  -ENOMEM;
 		goto err_dev_crate_proc;
 	}

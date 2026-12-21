@@ -427,6 +427,8 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
 retry:
 #ifdef CONFIG_KSU_SUSFS
 	fname = getname_flags(filename, lookup_flags, NULL);
+	if (IS_ERR(fname))
+		goto orig_flow;
 
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;

@@ -43,7 +43,7 @@ static ssize_t perf_trace_write(struct file *file,
 	rc = copy_from_user(buf, user_string_in, length);
 	if (rc) {
 		pr_err("%s copy_from_user failed, rc=%d\n", __func__, rc);
-		return length;
+		return -EFAULT;
 	}
 
 	/* Remove any trailing newline and make sure string is terminated */
@@ -80,15 +80,16 @@ static int __init init_perf_trace(void)
 {
 	struct dentry *dir;
 	struct dentry *file;
-	unsigned int value = 1;
 
 	dir = debugfs_create_dir("msm_perf", NULL);
 	if (!dir)
 		return -ENOMEM;
 	file = debugfs_create_file("trace_marker", 0220, dir,
-		&value, &perf_trace_fops);
-	if (!file)
+		NULL, &perf_trace_fops);
+	if (!file) {
+		debugfs_remove(dir);
 		return -ENOMEM;
+	}
 
 	return 0;
 }

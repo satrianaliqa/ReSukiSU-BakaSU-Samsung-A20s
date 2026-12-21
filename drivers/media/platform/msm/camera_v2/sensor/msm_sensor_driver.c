@@ -1810,7 +1810,7 @@ static ssize_t show_dcam_cal(struct device *dev, struct device_attribute *attr, 
 		return snprintf(buf, PAGE_SIZE, "%s\n","0");
 }
 //-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)
-static DEVICE_ATTR(dcam_cal, 0664, show_dcam_cal, NULL);
+static DEVICE_ATTR(dcam_cal, 0444, show_dcam_cal, NULL);
 #endif
 static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 {
@@ -1952,26 +1952,28 @@ int samsung_dcam_cal_node_create(void)
 	struct device *dcam_device;
 
 	dcam_class = class_create(THIS_MODULE, "dcam");
-	//if (IS_ERR(dcam_class))
-		pr_err("kzalloc for tp_gesture_device failed!\n");
+	if (IS_ERR(dcam_class)) {
+		pr_err("class_create for dcam failed!\n");
+		return PTR_ERR(dcam_class);
+	}
 
-    dcam_device = kzalloc(sizeof(struct device), GFP_KERNEL);
+	dcam_device = device_create(dcam_class, NULL, 0, NULL, "dcam_cal");
+	if (IS_ERR(dcam_device)) {
+		rc_1 = PTR_ERR(dcam_device);
+		pr_err("device_create for dcam_cal failed!\n");
+		class_destroy(dcam_class);
+		dcam_class = NULL;
+		return rc_1;
+	}
 
-    if (!dcam_device) {
-    	pr_err("kzalloc for tp_gesture_device failed!\n");
-     //   return -ENOMEM;
-    }
-    dcam_device = device_create(dcam_class, NULL, 0, NULL, "dcam_cal");
-    if (rc_1){
-        pr_err("device_register for tp_gesture failed!\n");
-    }
 	rc_1 = device_create_file(dcam_device, &dev_attr_dcam_cal);
-    if (rc_1 < 0){
-        pr_err("failed: dual camera sys");
-        kfree(dcam_device);//bug 621371,jiaozhibin.wt,add,2021/01/19,86116 project fix resource leak
-    }
-    return rc_1;
-
+	if (rc_1 < 0) {
+		pr_err("failed: dual camera sys\n");
+		device_destroy(dcam_class, 0);
+		class_destroy(dcam_class);
+		dcam_class = NULL;
+	}
+	return rc_1;
 }
 #endif
 //-bug 600732,huangguoyong.wt, add,2020/11/16,86118 project camera kernel code for bring up(dual camera)

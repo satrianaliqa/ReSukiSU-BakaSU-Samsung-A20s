@@ -167,13 +167,19 @@ int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
 retry:
 #ifdef CONFIG_KSU_SUSFS
 	fname = getname_flags(filename, lookup_flags, NULL);
+	if (IS_ERR(fname))
+		goto orig_flow;
 
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 
 	if (static_branch_likely(&ksu_su_compat_enabled)) {
-		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val))) {
 			ksu_handle_stat(&dfd, &fname, &flag);
+			lookup_flags = (lookup_flags & LOOKUP_REVAL) |
+				       (!(flag & AT_SYMLINK_NOFOLLOW) ? LOOKUP_FOLLOW : 0) |
+				       ((flag & AT_EMPTY_PATH) ? LOOKUP_EMPTY : 0);
+		}
 	}
 
 orig_flow:

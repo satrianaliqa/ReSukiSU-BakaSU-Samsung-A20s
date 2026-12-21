@@ -217,6 +217,10 @@ int sdcardfs_interpose(struct dentry *dentry, struct super_block *sb,
 	struct dentry *ret_dentry;
 
 	ret_dentry = __sdcardfs_interpose(dentry, sb, lower_path, id);
+	if (!IS_ERR(ret_dentry)) {
+		dput(ret_dentry);
+		return 0;
+	}
 	return PTR_ERR(ret_dentry);
 }
 

@@ -444,23 +444,17 @@ EXPORT_SYMBOL(sec_set_param);
 
 bool sales_code_is(char* str)
 {
-	bool status = 0;
-	char* salescode;
+	bool status = false;
 
-	salescode = kmalloc(sizeof(param_data->param_sales), GFP_KERNEL);
-	if (!salescode) {
-		goto out;
-	}
-	memset(salescode, 0x00,sizeof(param_data->param_sales));
+	if (!salescode_from_cmdline || !str)
+		return false;
 
-	salescode = salescode_from_cmdline;
+	pr_info("%s: %s\n", __func__, salescode_from_cmdline);
 
-	pr_info("%s: %s\n", __func__,salescode);
+	if (!strncmp(salescode_from_cmdline, str, 3))
+		status = true;
 
-	if(!strncmp((char *)salescode, str, 3))
-		status = 1;
-
-out:	return status;
+	return status;
 }
 EXPORT_SYMBOL(sales_code_is);
 

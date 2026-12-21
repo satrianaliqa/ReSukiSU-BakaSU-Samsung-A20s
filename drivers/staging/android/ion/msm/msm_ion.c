@@ -229,6 +229,7 @@ static int ion_no_pages_cache_ops(
 							size_to_vmap);
 						break;
 					default:
+						iounmap(ptr);
 						return -EINVAL;
 					}
 					buff_phys += size_to_vmap;
@@ -241,6 +242,7 @@ static int ion_no_pages_cache_ops(
 				return -EINVAL;
 			}
 			iounmap(ptr);
+			ptr = NULL;
 		}
 	} else {
 		switch (cmd) {
@@ -860,7 +862,9 @@ long msm_ion_custom_ioctl(struct ion_client *client,
 			data.flush_data.offset;
 		end = start + data.flush_data.length;
 
-		if (start && check_vaddr_bounds(start, end)) {
+		if (start < (unsigned long)data.flush_data.vaddr ||
+		    end < start ||
+		    (data.flush_data.vaddr && check_vaddr_bounds(start, end))) {
 			pr_err("%s: virtual address %pK is out of bounds\n",
 			       __func__, data.flush_data.vaddr);
 			ret = -EINVAL;

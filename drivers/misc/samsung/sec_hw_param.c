@@ -123,6 +123,8 @@ static ap_health_t *phealth;
 static bool batt_info_cleaned;
 static void clean_batt_info(void)
 {
+	if (!phealth)
+		return;
 	memset(&phealth->battery, 0x0, sizeof(battery_health_t));
 	batt_info_cleaned = true;
 }
@@ -1030,7 +1032,7 @@ static ssize_t show_extrc_info(struct device *dev,
 	extrc_buf[SEC_DEBUG_RESET_EXTRC_SIZE-1] = '\0';
 	
 	offset += scnprintf((char*)(buf + offset), SPECIAL_LEN_STR - offset,
-			"\"LKL\":\"%s\"", &extrc_buf[offset]);
+			"\"LKL\":\"%s\"", extrc_buf);
 out:
 	if (extrc_buf)
 		kfree(extrc_buf);

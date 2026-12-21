@@ -122,12 +122,13 @@ static inline void skb_reset_tc(struct sk_buff *skb)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+#include <linux/atomic.h>
 #include <linux/random.h>
 #include <linux/siphash.h>
 static inline u32 __compat_get_random_u32(void)
 {
 	static siphash_key_t key;
-	static u32 counter = 0;
+	static atomic_t counter = ATOMIC_INIT(0);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)
 	static bool has_seeded = false;
 	if (unlikely(!has_seeded)) {
@@ -137,7 +138,7 @@ static inline u32 __compat_get_random_u32(void)
 #else
 	get_random_once(&key, sizeof(key));
 #endif
-	return siphash_2u32(counter++, get_random_int(), &key);
+	return siphash_2u32((u32)atomic_inc_return(&counter), get_random_int(), &key);
 }
 #define get_random_u32 __compat_get_random_u32
 #endif
@@ -1171,7 +1172,7 @@ static inline void dst_cache_reset_now(struct dst_cache *dst_cache)
 #endif
 
 /* https://github.com/ClangBuiltLinux/linux/issues/7 */
-#if defined( __clang__) && (!defined(CONFIG_CLANG_VERSION) || CONFIG_CLANG_VERSION < 80000)
+#if defined(__clang__) && (__clang_major__ < 8)
 #include <linux/bug.h>
 #undef BUILD_BUG_ON
 #define BUILD_BUG_ON(x)

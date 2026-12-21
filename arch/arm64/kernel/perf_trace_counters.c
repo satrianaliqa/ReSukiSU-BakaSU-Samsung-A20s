@@ -18,6 +18,7 @@
 #include "perf_trace_counters.h"
 
 static unsigned int tp_pid_state;
+static DEFINE_MUTEX(tp_pid_lock);
 
 DEFINE_PER_CPU(u32, cntenset_val);
 DEFINE_PER_CPU(u32, previous_ccnt);
@@ -119,9 +120,13 @@ static ssize_t write_enabled_perftp_file_bool(struct file *file,
 	char buf[32];
 	size_t buf_size;
 
+	if (count == 0)
+		return -EINVAL;
+
 	buf_size = min(count, (sizeof(buf)-1));
 	if (copy_from_user(buf, user_buf, buf_size))
 		return -EFAULT;
+	mutex_lock(&tp_pid_lock);
 	switch (buf[0]) {
 	case 'y':
 	case 'Y':
@@ -134,6 +139,7 @@ static ssize_t write_enabled_perftp_file_bool(struct file *file,
 		disable_tp_pid();
 		break;
 	}
+	mutex_unlock(&tp_pid_lock);
 
 	return count;
 }

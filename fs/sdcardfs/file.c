@@ -26,7 +26,7 @@
 static ssize_t sdcardfs_read(struct file *file, char __user *buf,
 			   size_t count, loff_t *ppos)
 {
-	int err;
+	ssize_t err;
 	struct file *lower_file;
 	struct dentry *dentry = file->f_path.dentry;
 #ifdef CONFIG_SDCARD_FS_FADV_NOACTIVE
@@ -59,7 +59,7 @@ static ssize_t sdcardfs_read(struct file *file, char __user *buf,
 static ssize_t sdcardfs_write(struct file *file, const char __user *buf,
 			    size_t count, loff_t *ppos)
 {
-	int err;
+	ssize_t err;
 	struct file *lower_file;
 	struct dentry *dentry = file->f_path.dentry;
 	struct inode *inode = d_inode(dentry);
@@ -200,14 +200,12 @@ static int sdcardfs_mmap(struct file *file, struct vm_area_struct *vma)
 	 *
 	 * XXX: the VFS should have a cleaner way of finding the lower vm_ops
 	 */
-	if (!SDCARDFS_F(file)->lower_vm_ops) {
-		err = lower_file->f_op->mmap(lower_file, vma);
-		if (err) {
-			pr_err("sdcardfs: lower mmap failed %d\n", err);
-			goto out;
-		}
-		saved_vm_ops = vma->vm_ops; /* save: came from lower ->mmap */
+	err = lower_file->f_op->mmap(lower_file, vma);
+	if (err) {
+		pr_err("sdcardfs: lower mmap failed %d\n", err);
+		goto out;
 	}
+	saved_vm_ops = vma->vm_ops; /* save: came from lower ->mmap */
 
 	/*
 	 * Next 3 lines are all I need from generic_file_mmap.  I definitely
@@ -217,8 +215,8 @@ static int sdcardfs_mmap(struct file *file, struct vm_area_struct *vma)
 	vma->vm_ops = &sdcardfs_vm_ops;
 
 	file->f_mapping->a_ops = &sdcardfs_aops; /* set our aops */
-	if (!SDCARDFS_F(file)->lower_vm_ops) /* save for our ->fault */
-		SDCARDFS_F(file)->lower_vm_ops = saved_vm_ops;
+	if (!READ_ONCE(SDCARDFS_F(file)->lower_vm_ops)) /* save for our ->fault */
+		WRITE_ONCE(SDCARDFS_F(file)->lower_vm_ops, saved_vm_ops);
 	vma->vm_private_data = file;
 	get_file(lower_file);
 	vma->vm_file = lower_file;
@@ -358,7 +356,7 @@ static int sdcardfs_fasync(int fd, struct file *file, int flag)
  */
 static loff_t sdcardfs_file_llseek(struct file *file, loff_t offset, int whence)
 {
-	int err;
+	loff_t err;
 	struct file *lower_file;
 
 	err = generic_file_llseek(file, offset, whence);
@@ -377,8 +375,11 @@ out:
  */
 ssize_t sdcardfs_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 {
-	int err;
+	ssize_t err;
 	struct file *file = iocb->ki_filp, *lower_file;
+
+	if (!is_sync_kiocb(iocb))
+		return -EINVAL;
 
 	lower_file = sdcardfs_lower_file(file);
 	if (!lower_file->f_op->read_iter) {
@@ -404,9 +405,12 @@ out:
  */
 ssize_t sdcardfs_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 {
-	int err;
+	ssize_t err;
 	struct file *file = iocb->ki_filp, *lower_file;
 	struct inode *inode = file->f_path.dentry->d_inode;
+
+	if (!is_sync_kiocb(iocb))
+		return -EINVAL;
 
 	lower_file = sdcardfs_lower_file(file);
 	if (!lower_file->f_op->write_iter) {

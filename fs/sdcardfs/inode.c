@@ -333,7 +333,8 @@ out:
 out_unlock:
 	sdcardfs_put_lower_path(dentry, &lower_path);
 out_revert:
-	revert_fsids(saved_cred);
+	if (saved_cred)
+		revert_fsids(saved_cred);
 out_eacces:
 	return err;
 }
@@ -603,11 +604,12 @@ static int sdcardfs_setattr(struct vfsmount *mnt, struct dentry *dentry, struct 
 	struct vfsmount *lower_mnt;
 	struct inode *inode;
 	struct inode *lower_inode;
+	struct inode *target_inode;
 	struct path lower_path;
 	struct iattr lower_ia;
 	struct dentry *parent;
-	struct inode tmp;
-	struct dentry tmp_d;
+	struct inode tmp = {0};
+	struct dentry tmp_d = {0};
 	struct sdcardfs_inode_data *top;
 
 	const struct cred *saved_cred = NULL;
@@ -638,6 +640,7 @@ static int sdcardfs_setattr(struct vfsmount *mnt, struct dentry *dentry, struct 
 	tmp.i_size = i_size_read(inode);
 	data_put(top);
 	tmp.i_sb = inode->i_sb;
+	tmp_d.d_sb = dentry->d_sb;
 	tmp_d.d_inode = &tmp;
 
 	/*
@@ -709,10 +712,15 @@ static int sdcardfs_setattr(struct vfsmount *mnt, struct dentry *dentry, struct 
 	 * unlinked (no inode->i_sb and i_ino==0.  This happens if someone
 	 * tries to open(), unlink(), then ftruncate() a file.
 	 */
-	inode_lock(d_inode(lower_dentry));
+	target_inode = d_inode(lower_dentry);
+	if (!target_inode) {
+		err = -ENOENT;
+		goto out;
+	}
+	inode_lock(target_inode);
 	err = notify_change2(lower_mnt, lower_dentry, &lower_ia, /* note: lower_ia */
 			NULL);
-	inode_unlock(d_inode(lower_dentry));
+	inode_unlock(target_inode);
 	if (err)
 		goto out;
 

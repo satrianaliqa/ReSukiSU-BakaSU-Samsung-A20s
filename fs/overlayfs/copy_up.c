@@ -202,14 +202,7 @@ int ovl_set_attr(struct dentry *upperdentry, struct kstat *stat)
 {
 	int err = 0;
 
-	if (!S_ISLNK(stat->mode)) {
-		struct iattr attr = {
-			.ia_valid = ATTR_MODE,
-			.ia_mode = stat->mode,
-		};
-		err = notify_change(upperdentry, &attr, NULL);
-	}
-	if (!err) {
+	{
 		struct iattr attr = {
 			.ia_valid = ATTR_UID | ATTR_GID,
 			.ia_uid = stat->uid,
@@ -217,8 +210,15 @@ int ovl_set_attr(struct dentry *upperdentry, struct kstat *stat)
 		};
 		err = notify_change(upperdentry, &attr, NULL);
 	}
+	if (!err && !S_ISLNK(stat->mode)) {
+		struct iattr attr = {
+			.ia_valid = ATTR_MODE,
+			.ia_mode = stat->mode,
+		};
+		err = notify_change(upperdentry, &attr, NULL);
+	}
 	if (!err)
-		ovl_set_timestamps(upperdentry, stat);
+		err = ovl_set_timestamps(upperdentry, stat);
 
 	return err;
 }
@@ -279,12 +279,18 @@ static int ovl_copy_up_locked(struct dentry *workdir, struct dentry *upperdir,
 			goto out_cleanup;
 	}
 
+	inode_lock(newdentry->d_inode);
+	err = ovl_set_attr(newdentry, stat);
+	inode_unlock(newdentry->d_inode);
+	if (err)
+		goto out_cleanup;
+
 	err = ovl_copy_xattr(lowerpath->dentry, newdentry);
 	if (err)
 		goto out_cleanup;
 
 	inode_lock(newdentry->d_inode);
-	err = ovl_set_attr(newdentry, stat);
+	err = ovl_set_timestamps(newdentry, stat);
 	inode_unlock(newdentry->d_inode);
 	if (err)
 		goto out_cleanup;

@@ -2811,20 +2811,22 @@ static int qpnp_pon_probe(struct platform_device *pdev)
 	pon->resin_shutdown_disable = of_property_read_bool(pdev->dev.of_node,
 					"qcom,resin-shutdown-disable");
 
+	if (sys_reset) {
 #if defined(CONFIG_DRV_SAMSUNG)
-	sec_powerkey = sec_device_create(8, NULL, "sec_powerkey");
+		sec_powerkey = sec_device_create(8, NULL, "sec_powerkey");
 #else
-	sec_powerkey = device_create(sec_class, NULL, 8, NULL, "sec_powerkey");
+		sec_powerkey = device_create(sec_class, NULL, 8, NULL, "sec_powerkey");
 #endif
-	if (IS_ERR(sec_powerkey)) {
-		pr_err("Failed to create device(sec_powerkey)!\n");
-	} else {
-		rc = device_create_file(sec_powerkey, &dev_attr_sec_powerkey_pressed);
-		if (rc) {
-			pr_err("Failed to create device file in sysfs entries(%s)!\n",
-				dev_attr_sec_powerkey_pressed.attr.name);
+		if (IS_ERR(sec_powerkey)) {
+			pr_err("Failed to create device(sec_powerkey)!\n");
+		} else {
+			rc = device_create_file(sec_powerkey, &dev_attr_sec_powerkey_pressed);
+			if (rc) {
+				pr_err("Failed to create device file in sysfs entries(%s)!\n",
+					dev_attr_sec_powerkey_pressed.attr.name);
+			}
+			dev_set_drvdata(sec_powerkey, pon);
 		}
-		dev_set_drvdata(sec_powerkey, pon);
 	}
 
 #ifdef CONFIG_SEC_BSP

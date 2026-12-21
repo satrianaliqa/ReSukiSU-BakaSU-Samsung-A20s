@@ -108,7 +108,7 @@ int vfs_statfs(struct path *path, struct kstatfs *buf)
 
 		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
 			error = susfs_statfs_by_dentry(path->dentry, buf, &is_fuse);
-			goto bypass_orig_flow;
+			return error;
 		}
 	}
 #endif

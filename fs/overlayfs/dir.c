@@ -240,7 +240,7 @@ static struct dentry *ovl_clear_empty(struct dentry *dentry,
 				      struct list_head *list)
 {
 	struct dentry *workdir = ovl_workdir(dentry);
-	struct inode *wdir = workdir->d_inode;
+	struct inode *wdir;
 	struct dentry *upperdir = ovl_dentry_upper(dentry->d_parent);
 	struct inode *udir = upperdir->d_inode;
 	struct path upperpath;
@@ -251,6 +251,7 @@ static struct dentry *ovl_clear_empty(struct dentry *dentry,
 
 	if (WARN_ON(!workdir))
 		return ERR_PTR(-EROFS);
+	wdir = workdir->d_inode;
 
 	err = ovl_lock_rename_workdir(workdir, upperdir);
 	if (err)
@@ -377,7 +378,7 @@ static int ovl_create_over_whiteout(struct dentry *dentry, struct inode *inode,
 				    struct dentry *hardlink)
 {
 	struct dentry *workdir = ovl_workdir(dentry);
-	struct inode *wdir = workdir->d_inode;
+	struct inode *wdir;
 	struct dentry *upperdir = ovl_dentry_upper(dentry->d_parent);
 	struct inode *udir = upperdir->d_inode;
 	struct dentry *upper;
@@ -387,6 +388,7 @@ static int ovl_create_over_whiteout(struct dentry *dentry, struct inode *inode,
 
 	if (WARN_ON(!workdir))
 		return -EROFS;
+	wdir = workdir->d_inode;
 
 	if (!hardlink) {
 		err = posix_acl_create(dentry->d_parent->d_inode,
@@ -617,7 +619,7 @@ out:
 static int ovl_remove_and_whiteout(struct dentry *dentry, bool is_dir)
 {
 	struct dentry *workdir = ovl_workdir(dentry);
-	struct inode *wdir = workdir->d_inode;
+	struct inode *wdir;
 	struct dentry *upperdir = ovl_dentry_upper(dentry->d_parent);
 	struct inode *udir = upperdir->d_inode;
 	struct dentry *whiteout;
@@ -628,6 +630,7 @@ static int ovl_remove_and_whiteout(struct dentry *dentry, bool is_dir)
 
 	if (WARN_ON(!workdir))
 		return -EROFS;
+	wdir = workdir->d_inode;
 
 	if (is_dir) {
 		opaquedir = ovl_check_empty_and_clear(dentry);

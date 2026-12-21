@@ -106,22 +106,22 @@ static inline bool poly1305_blocks_arch(void *ctx, const u8 *inp,
 	BUILD_BUG_ON(PAGE_SIZE < POLY1305_BLOCK_SIZE ||
 		     PAGE_SIZE % POLY1305_BLOCK_SIZE);
 
-	if (!IS_ENABLED(CONFIG_KERNEL_MODE_NEON) || !poly1305_use_neon ||
-	    !simd_use(simd_context)) {
-		convert_to_base2_64(ctx);
-		poly1305_blocks_arm(ctx, inp, len, padbit);
-		return true;
-	}
-
 	for (;;) {
-		const size_t bytes = min_t(size_t, len, PAGE_SIZE);
+		if (IS_ENABLED(CONFIG_KERNEL_MODE_NEON) && poly1305_use_neon &&
+		    simd_use(simd_context)) {
+			const size_t bytes = min_t(size_t, len, PAGE_SIZE);
 
-		poly1305_blocks_neon(ctx, inp, bytes, padbit);
-		len -= bytes;
-		if (!len)
+			poly1305_blocks_neon(ctx, inp, bytes, padbit);
+			len -= bytes;
+			if (!len)
+				break;
+			inp += bytes;
+			simd_relax(simd_context);
+		} else {
+			convert_to_base2_64(ctx);
+			poly1305_blocks_arm(ctx, inp, len, padbit);
 			break;
-		inp += bytes;
-		simd_relax(simd_context);
+		}
 	}
 	return true;
 }

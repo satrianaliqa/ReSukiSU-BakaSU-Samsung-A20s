@@ -339,6 +339,8 @@ static struct dentry *ovl_d_real(struct dentry *dentry,
 
 	/* Handle recursion */
 	real = d_real(real, inode, open_flags);
+	if (IS_ERR(real))
+		return real;
 
 	if (!inode || inode == d_inode(real))
 		return real;

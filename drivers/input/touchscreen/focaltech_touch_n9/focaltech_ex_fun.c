@@ -134,6 +134,10 @@ static ssize_t fts_debug_write(
         break;
 
     case PROC_WRITE_REGISTER:
+        if (buflen < 3) {
+            ret = -EINVAL;
+            goto proc_write_err;
+        }
         ret = fts_write_reg(writebuf[1], writebuf[2]);
         if (ret < 0) {
             FTS_ERROR("PROC_WRITE_REGISTER write error");
@@ -143,6 +147,10 @@ static ssize_t fts_debug_write(
 
     case PROC_READ_DATA:
         writelen = buflen - 1;
+        if (writelen > sizeof(proc->cmd)) {
+            ret = -EINVAL;
+            goto proc_write_err;
+        }
         memcpy(proc->cmd, writebuf + 1, writelen);
         proc->cmd_len = writelen;
         break;
@@ -160,8 +168,11 @@ static ssize_t fts_debug_write(
         break;
 
     case PROC_HW_RESET:
-        snprintf(tmp, PROC_BUF_SIZE, "%s", writebuf + 1);
-        tmp[buflen - 1] = '\0';
+    {
+        size_t copy_len = min_t(size_t, buflen - 1, sizeof(tmp) - 1);
+        memcpy(tmp, writebuf + 1, copy_len);
+        tmp[copy_len] = '\0';
+    }
         if (strncmp(tmp, "focal_driver", 12) == 0) {
             FTS_INFO("APK execute HW Reset");
             fts_reset_proc(0);
@@ -480,13 +491,13 @@ int fts_create_apk_debug_channel(struct fts_ts_data *ts_data)
 {
     struct ftxxxx_proc *proc = &ts_data->proc;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0))
-    proc->proc_entry = proc_create(PROC_NAME, 0777, NULL, &fts_proc_fops);
+    proc->proc_entry = proc_create(PROC_NAME, 0600, NULL, &fts_proc_fops);
     if (NULL == proc->proc_entry) {
         FTS_ERROR("create proc entry fail");
         return -ENOMEM;
     }
 #else
-    proc->proc_entry = create_proc_entry(PROC_NAME, 0777, NULL);
+    proc->proc_entry = create_proc_entry(PROC_NAME, 0600, NULL);
     if (NULL == proc->proc_entry) {
         FTS_ERROR("create proc entry fail");
         return -ENOMEM;

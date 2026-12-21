@@ -566,15 +566,21 @@ static ssize_t ilitek_proc_rw_tp_reg_write(struct file *filp, const char *buff, 
 	char cmd[256] = { 0 };
 	u32 count = 0;
 
+	if (size == 0 || size > sizeof(cmd)) {
+		ipio_err("input length %zu is invalid\n", size);
+		return -EINVAL;
+	}
+
 	if (buff != NULL) {
 		ret = copy_from_user(cmd, buff, size - 1);
-		if (ret < 0) {
+		if (ret) {
 			ipio_info("copy data from user space, failed\n");
-			return -1;
+			return -EFAULT;
 		}
+		cmd[size - 1] = '\0';
 	}
 	token = cur = cmd;
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < ARRAY_SIZE(rw_reg)) {
 		rw_reg[count] = str2hex(token);
 		ipio_info("rw_reg[%d] = 0x%x\n", count, rw_reg[count]);
 		count++;
@@ -781,17 +787,23 @@ static ssize_t ilitek_proc_get_debug_mode_data_write(struct file *filp, const ch
 	char cmd[256] = {0};
 	u8 temp[256] = {0}, count = 0;
 
+	if (size == 0 || size > sizeof(cmd)) {
+		ipio_err("input length %zu is invalid\n", size);
+		return -EINVAL;
+	}
+
 	if (buff != NULL) {
 		ret = copy_from_user(cmd, buff, size - 1);
-		if (ret < 0) {
+		if (ret) {
 			ipio_info("copy data from user space, failed\n");
-			return -1;
+			return -EFAULT;
 		}
+		cmd[size - 1] = '\0';
 	}
 
 	ipio_info("size = %d, cmd = %s\n", (int)size, cmd);
 	token = cur = cmd;
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < ARRAY_SIZE(temp)) {
 		temp[count] = str2hex(token);
 		ipio_info("temp[%d] = %d\n", count, temp[count]);
 		count++;
@@ -931,12 +943,18 @@ static ssize_t ilitek_node_ioctl_write(struct file *filp, const char *buff, size
 	u32 *data = NULL;
 	u8 tp_mode;
 
+	if (size == 0 || size > sizeof(cmd)) {
+		ipio_err("input length %zu is invalid\n", size);
+		return -EINVAL;
+	}
+
 	if (buff != NULL) {
 		ret = copy_from_user(cmd, buff, size - 1);
-		if (ret < 0) {
+		if (ret) {
 			ipio_info("copy data from user space, failed\n");
-			return -1;
+			return -EFAULT;
 		}
+		cmd[size - 1] = '\0';
 	}
 
 	ipio_info("size = %d, cmd = %s\n", (int)size, cmd);
@@ -944,8 +962,10 @@ static ssize_t ilitek_node_ioctl_write(struct file *filp, const char *buff, size
 	token = cur = cmd;
 
 	data = kcalloc(512, sizeof(u32), GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
 
-	while ((token = strsep(&cur, ",")) != NULL) {
+	while ((token = strsep(&cur, ",")) != NULL && count < 512) {
 		data[count] = str2hex(token);
 		ipio_info("data[%d] = %x\n", count, data[count]);
 		count++;
@@ -1228,9 +1248,14 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd, unsigned long
 	switch (cmd) {
 	case ILITEK_IOCTL_I2C_WRITE_DATA:
 		ipio_info("ioctl: write len = %d\n", i2c_rw_length);
-		ret = copy_from_user(szBuf, (u8 *) arg, i2c_rw_length);
-		if (ret < 0) {
+		if (i2c_rw_length == 0 || i2c_rw_length > IOCTL_I2C_BUFF) {
+			ipio_err("Invalid write len %d\n", i2c_rw_length);
+			ret = -EINVAL;
+			break;
+		}
+		if (copy_from_user(szBuf, (u8 *) arg, i2c_rw_length)) {
 			ipio_err("Failed to copy data from user space\n");
+			ret = -EFAULT;
 			break;
 		}
 		ret = idev->write(&szBuf[0], i2c_rw_length);
@@ -1239,17 +1264,28 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd, unsigned long
 		break;
 	case ILITEK_IOCTL_I2C_READ_DATA:
 		ipio_info("ioctl: read len = %d\n", i2c_rw_length);
+		if (i2c_rw_length == 0 || i2c_rw_length > IOCTL_I2C_BUFF) {
+			ipio_err("Invalid read len %d\n", i2c_rw_length);
+			ret = -EINVAL;
+			break;
+		}
 		ret = idev->read(szBuf, i2c_rw_length);
 		if (ret < 0) {
 			ipio_err("Failed to read data\n");
 			break;
 		}
-		ret = copy_to_user((u8 *) arg, szBuf, i2c_rw_length);
-		if (ret < 0)
+		if (copy_to_user((u8 *) arg, szBuf, i2c_rw_length)) {
 			ipio_err("Failed to copy data to user space\n");
+			ret = -EFAULT;
+		}
 		break;
 	case ILITEK_IOCTL_I2C_SET_WRITE_LENGTH:
 	case ILITEK_IOCTL_I2C_SET_READ_LENGTH:
+		if (arg == 0 || arg > IOCTL_I2C_BUFF) {
+			ipio_err("Invalid i2c rw len %lu\n", arg);
+			ret = -EINVAL;
+			break;
+		}
 		i2c_rw_length = arg;
 		break;
 	case ILITEK_IOCTL_TP_HW_RESET:

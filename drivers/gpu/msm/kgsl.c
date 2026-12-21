@@ -2262,20 +2262,16 @@ static int kgsl_setup_dmabuf_useraddr(struct kgsl_device *device,
 	down_read(&current->mm->mmap_sem);
 	vma = find_vma(current->mm, hostptr);
 
-	if (vma && vma->vm_file) {
+	if (vma && vma->vm_start <= hostptr && vma->vm_file) {
 		ret = check_vma_flags(vma, entry->memdesc.flags);
 		if (ret) {
 			up_read(&current->mm->mmap_sem);
 			return ret;
 		}
 
-		/*
-		 * Check to see that this isn't our own memory that we have
-		 * already mapped
-		 */
-		if (vma->vm_file->f_op == &kgsl_fops) {
+		if (!is_dma_buf_file(vma->vm_file)) {
 			up_read(&current->mm->mmap_sem);
-			return -EFAULT;
+			return -EINVAL;
 		}
 
 		/*
@@ -2285,6 +2281,11 @@ static int kgsl_setup_dmabuf_useraddr(struct kgsl_device *device,
 		get_file(vma->vm_file);
 
 		dmabuf = vma->vm_file->private_data;
+		if (IS_ERR_OR_NULL(dmabuf)) {
+			fput(vma->vm_file);
+			up_read(&current->mm->mmap_sem);
+			return dmabuf ? PTR_ERR(dmabuf) : -ENODEV;
+		}
 	}
 
 	if (IS_ERR_OR_NULL(dmabuf)) {
@@ -2595,7 +2596,7 @@ static int kgsl_setup_dma_buf(struct kgsl_device *device,
 	sg_table = dma_buf_map_attachment(attach, DMA_TO_DEVICE);
 
 	if (IS_ERR_OR_NULL(sg_table)) {
-		ret = PTR_ERR(sg_table);
+		ret = sg_table ? PTR_ERR(sg_table) : -EINVAL;
 		goto out;
 	}
 
@@ -2624,6 +2625,9 @@ static int kgsl_setup_dma_buf(struct kgsl_device *device,
 
 out:
 	if (ret) {
+		if (!IS_ERR_OR_NULL(sg_table))
+			dma_buf_unmap_attachment(attach, sg_table,
+					DMA_TO_DEVICE);
 		if (!IS_ERR_OR_NULL(attach))
 			dma_buf_detach(dmabuf, attach);
 
@@ -3699,6 +3703,9 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 	uint64_t offset = obj->virtoffset;
 
 	while (size > 0 && ret == 0) {
+		struct kgsl_mem_entry *phys_entry;
+		bool got_phys;
+
 		tmp_size = size;
 
 		spin_lock(&virt_entry->bind_lock);
@@ -3710,10 +3717,15 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 		}
 
 		if (bind_obj->v_off > offset) {
-			tmp_size = size - bind_obj->v_off - offset;
-			if (tmp_size > bind_obj->size)
-				tmp_size = bind_obj->size;
+			uint64_t gap = bind_obj->v_off - offset;
+
+			if (gap >= size) {
+				spin_unlock(&virt_entry->bind_lock);
+				return 0;
+			}
+			size -= gap;
 			offset = bind_obj->v_off;
+			tmp_size = min(size, bind_obj->size);
 		} else if (bind_obj->v_off < offset) {
 			uint64_t diff = offset - bind_obj->v_off;
 
@@ -3726,6 +3738,8 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 
 		memdesc = bind_obj->p_memdesc;
 		pt = memdesc->pagetable;
+		phys_entry = container_of(memdesc, struct kgsl_mem_entry,
+					  memdesc);
 
 		if (memdesc->cur_bindings < (tmp_size / PAGE_SIZE)) {
 			spin_unlock(&virt_entry->bind_lock);
@@ -3735,14 +3749,23 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 		memdesc->cur_bindings -= tmp_size / PAGE_SIZE;
 
 		ret = _sparse_unbind(virt_entry, bind_obj, offset, tmp_size);
+		if (ret) {
+			memdesc->cur_bindings += tmp_size / PAGE_SIZE;
+			spin_unlock(&virt_entry->bind_lock);
+			return ret;
+		}
+		got_phys = kgsl_mem_entry_get(phys_entry);
 		spin_unlock(&virt_entry->bind_lock);
 
 		ret = kgsl_mmu_unmap_offset(pt, memdesc,
 				virt_entry->memdesc.gpuaddr, offset, tmp_size);
+		if (got_phys)
+			kgsl_mem_entry_put(phys_entry);
 		if (ret)
 			return ret;
 
-		ret = kgsl_mmu_sparse_dummy_map(pt, memdesc, offset, tmp_size);
+		ret = kgsl_mmu_sparse_dummy_map(pt, &virt_entry->memdesc,
+				offset, tmp_size);
 		if (ret)
 			return ret;
 
@@ -4014,6 +4037,7 @@ void kgsl_sparse_bind(struct kgsl_process_private *private,
 {
 	struct kgsl_sparseobj_node *sparse_node;
 	struct kgsl_mem_entry *virt_entry = NULL;
+	int pg_sz;
 	long ret = 0;
 	char *name;
 
@@ -4022,7 +4046,27 @@ void kgsl_sparse_bind(struct kgsl_process_private *private,
 	if (virt_entry == NULL)
 		return;
 
+	pg_sz = kgsl_memdesc_get_pagesize(&virt_entry->memdesc);
+
 	list_for_each_entry(sparse_node, &sparseobj->sparselist, node) {
+		if (sparse_node->obj.size == 0 ||
+		    sparse_node->obj.virtoffset + sparse_node->obj.size <
+		    sparse_node->obj.size ||
+		    sparse_node->obj.virtoffset + sparse_node->obj.size >
+		    virt_entry->memdesc.size ||
+		    !(IS_ALIGNED(sparse_node->obj.virtoffset |
+				 sparse_node->obj.size, pg_sz))) {
+			ret = -EINVAL;
+			name = (sparse_node->obj.flags & KGSL_SPARSE_BIND) ?
+				"bind" : "unbind";
+			KGSL_CORE_ERR("kgsl: Unable to '%s' ret %ld virt_id %d, phys_id %d, virt_offset %16.16llX, phys_offset %16.16llX, size %16.16llX, flags %16.16llX\n",
+				name, ret, sparse_node->virt_id,
+				sparse_node->obj.id,
+				sparse_node->obj.virtoffset,
+				sparse_node->obj.physoffset,
+				sparse_node->obj.size, sparse_node->obj.flags);
+			continue;
+		}
 		if (sparse_node->obj.flags & KGSL_SPARSE_BIND) {
 			ret = sparse_bind_range(private, &sparse_node->obj,
 					virt_entry);
