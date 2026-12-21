@@ -1,6 +1,6 @@
-# KernelSU-Next for Samsung Galaxy A20s (SM-A207F / msm8953)
+# Root for Samsung Galaxy A20s
 
-Custom kernel for the **Samsung Galaxy A20s** (`SM-A207F` / `msm8953` / `sdm450`) with built-in **BakaSU (formerly known as ReSukiSU)** root kernelsu support, full compatibility, and many bug fixes.
+Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly known as ReSukiSU)** root kernelsu support, full compatibility, and many bug fixes.
 
 ---
 
