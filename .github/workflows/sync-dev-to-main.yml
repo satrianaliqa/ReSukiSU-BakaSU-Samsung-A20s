@@ -1,0 +1,89 @@
+name: Sync dev → main & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional SemVer tag (e.g. v1.0.1). Leave empty to auto-increment."
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Preview merge without pushing or releasing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  sync:
+    name: Merge dev into main (non-debug)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge origin/dev preserving main non-debug config
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin dev
+
+          if git merge-base --is-ancestor origin/dev HEAD; then
+            echo "main already contains origin/dev; nothing new to merge."
+            exit 0
+          fi
+
+          git merge --no-ff --no-commit -X theirs origin/dev
+
+          # Enforce main non-debug production settings in defconfig
+          sed -i 's/^CONFIG_KSU_DEBUG=y$/# CONFIG_KSU_DEBUG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^CONFIG_KSU_SUSFS_ENABLE_LOG=y$/# CONFIG_KSU_SUSFS_ENABLE_LOG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^# CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is not set$/CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y/' arch/arm64/configs/a20s_eur_open_defconfig
+
+          # Restore main's non-debug CI config checker from HEAD
+          git checkout HEAD -- ci/check-kernel-config.sh
+          # Ensure BBR & NOOP defaults are required on main too
+          if ! grep -Fq 'CONFIG_DEFAULT_BBR=y' ci/check-kernel-config.sh; then
+            sed -i 's/CONFIG_DEFAULT_CUBIC=y/CONFIG_DEFAULT_BBR=y\n\tCONFIG_DEFAULT_NOOP=y/' ci/check-kernel-config.sh
+          fi
+
+          bash -n ci/check-kernel-config.sh
+          sh -n anykernel/anykernel.sh
+
+          echo "=== Diff vs origin/dev (must be non-debug toggle only) ==="
+          git diff origin/dev --stat
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run enabled; skipping commit and push."
+            exit 0
+          fi
+
+          TAG_LABEL="${RELEASE_TAG:-auto}"
+          git add -A
+          git commit -m "release(${TAG_LABEL}): sync dev into main (non-debug)"
+          git push origin main
+
+  build-and-release:
+    name: Build main and publish release
+    needs: sync
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/kernel-build.yml
+    with:
+      ref: refs/heads/main
+      release_tag: ${{ inputs.release_tag }}
