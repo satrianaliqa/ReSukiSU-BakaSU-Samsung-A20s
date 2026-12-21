@@ -37,8 +37,15 @@ if [[ -f "${CONFIG}" ]] && grep -Fxq "CONFIG_KSU_DEBUG=y" "${CONFIG}"; then
 fi
 
 SHORT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short=8 HEAD 2>/dev/null || echo "local")"
+if [[ -n "${RELEASE_VERSION:-}" ]]; then
+	APP_VER="${RELEASE_VERSION#v}"
+else
+	LATEST_TAG="$(git -C "${ROOT_DIR}" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+	APP_VER="${LATEST_TAG#v}"
+	APP_VER="${APP_VER:-1.0.0}"
+fi
 KERNEL_STRING="${KSU_LABEL} + SUSFS ${SUSFS_VER}${DEBUG_LABEL} (SM-A207F/M/0)"
-ZIP_NAME="A20s-${KSU_FLAVOR}-SUSFS-${SUSFS_VER}${DEBUG_SUFFIX}-${SHORT_SHA}.zip"
+ZIP_NAME="Samsung-A20s-${KSU_FLAVOR}-${APP_VER}${DEBUG_SUFFIX}-${SHORT_SHA}-flash.zip"
 ZIP_PATH="${OUT_DIR}/${ZIP_NAME}"
 
 WORK_DIR="$(mktemp -d)"

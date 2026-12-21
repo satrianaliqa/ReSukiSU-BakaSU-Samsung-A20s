@@ -134,7 +134,26 @@ jobs:
           file out/Image.gz-dtb
 
       - name: Package AnyKernel3 flashable zip
-        run: bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_RELEASE_TAG:-}" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+          else
+            LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            if [ -z "$LATEST_TAG" ]; then
+              RELEASE_TAG="v1.0.0"
+            else
+              VER="${LATEST_TAG#v}"
+              MAJOR="${VER%%.*}"
+              REST="${VER#*.}"
+              MINOR="${REST%%.*}"
+              PATCH="${REST#*.}"
+              RELEASE_TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+            fi
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}" bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
 
       - name: Upload kernel build artifacts
         uses: actions/upload-artifact@v4
@@ -142,7 +161,7 @@ jobs:
           name: a20s-kernel-${{ github.sha }}
           if-no-files-found: error
           path: |
-            out/A20s-*.zip
+            out/Samsung-A20s-*.zip
             out/Image.gz-dtb
             out/.config
             out/System.map
@@ -155,7 +174,7 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find out -maxdepth 1 -name 'A20s-*.zip' | head -n 1)"
+          ZIP_PATH="$(find out -maxdepth 1 -name 'Samsung-A20s-*.zip' | head -n 1)"
           test -s "$ZIP_PATH"
           ZIP_NAME="$(basename "$ZIP_PATH")"
 
