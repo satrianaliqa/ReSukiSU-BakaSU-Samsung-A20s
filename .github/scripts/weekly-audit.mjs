@@ -17,7 +17,7 @@ if (!AI_BASE_URL || !AI_API_KEY || !AI_MODEL) {
   process.exit(1);
 }
 
-const MAX_TOTAL_CHARS = Number(process.env.MAX_TOTAL_CHARS || 20000);
+const MAX_TOTAL_CHARS = Number(process.env.MAX_TOTAL_CHARS || 14000);
 const ALLOWED_EXT = new Set(['.c', '.h', '.S', '.sh', '.py', '.mjs', '.yml', '.yaml']);
 const IGNORE_DIRS = new Set([
   '.git',
