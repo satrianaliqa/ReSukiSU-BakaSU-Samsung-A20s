@@ -3,9 +3,17 @@ import path from 'node:path';
 
 const REPO = process.env.GITHUB_REPOSITORY;
 const TOKEN = process.env.GITHUB_TOKEN;
+const AI_BASE_URL = process.env.AI_BASE_URL;
+const AI_API_KEY = process.env.AI_API_KEY;
+const AI_MODEL = process.env.AI_MODEL;
 
 if (!REPO || !TOKEN) {
   console.error('Missing required env vars: GITHUB_REPOSITORY or GITHUB_TOKEN');
+  process.exit(1);
+}
+
+if (!AI_BASE_URL || !AI_API_KEY || !AI_MODEL) {
+  console.error('Missing required AI secrets: AI_BASE_URL, AI_API_KEY, or AI_MODEL');
   process.exit(1);
 }
 
@@ -28,7 +36,9 @@ const IGNORE_DIRS = new Set([
 ]);
 
 const GITHUB_API = 'https://api.github.com';
-const MODELS_API = 'https://models.github.ai/inference/chat/completions';
+const MODELS_API = AI_BASE_URL.replace(/\/+$/, '').endsWith('/chat/completions')
+  ? AI_BASE_URL.replace(/\/+$/, '')
+  : `${AI_BASE_URL.replace(/\/+$/, '')}/chat/completions`;
 
 function collectFiles(dir, rootDir, results = []) {
   let entries;
@@ -162,12 +172,12 @@ async function runAudit(codeContext, openIssues) {
   const res = await fetch(MODELS_API, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${AI_API_KEY}`,
       Accept: 'application/json',
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'openai/gpt-6-luna',
+      model: AI_MODEL,
       temperature: 0.2,
       response_format: { type: 'json_object' },
       messages: [
@@ -178,11 +188,16 @@ async function runAudit(codeContext, openIssues) {
   });
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`GitHub Models API error (${res.status}): ${text}`);
+    throw new Error(`AI API returned HTTP ${res.status}`);
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`AI API returned non-JSON response (HTTP ${res.status}, length ${rawText.length})`);
+  }
   const content = data?.choices?.[0]?.message?.content;
   if (!content) {
     throw new Error('Empty response from GitHub Models API');
