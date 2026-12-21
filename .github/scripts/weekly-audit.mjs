@@ -227,6 +227,10 @@ async function runAudit(codeContext, openIssues) {
     codeContext,
   ].join('\n');
 
+  return callLLM(systemPrompt, userPrompt, 0.2);
+}
+
+async function callLLM(systemPrompt, userPrompt, temperature = 0.2) {
   const res = await fetch(MODELS_API, {
     method: 'POST',
     headers: {
@@ -236,7 +240,7 @@ async function runAudit(codeContext, openIssues) {
     },
     body: JSON.stringify({
       model: AI_MODEL,
-      temperature: 0.2,
+      temperature,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
@@ -258,15 +262,42 @@ async function runAudit(codeContext, openIssues) {
   }
   const content = data?.choices?.[0]?.message?.content;
   if (!content) {
-    throw new Error('Empty response from GitHub Models API');
+    throw new Error('Empty response from AI API');
   }
 
   return JSON.parse(content);
 }
 
-async function createIssue(title, body) {
+async function verifyFinding(passName, focusInstructions, codeContext, candidate) {
+  const systemPrompt = [
+    `You are a strict devil's-advocate Linux kernel reviewer running ${passName}.`,
+    'Your ONLY job is to try to DISPROVE the candidate bug report below using the provided numbered source code.',
+    'If there is ANY doubt, any valid kernel idiom explaining the code, or any missing caller/macro/header context, set confirmed: false.',
+    focusInstructions,
+    'Respond ONLY with a valid JSON object matching this exact schema:',
+    '{ "confirmed": boolean, "confidence": "high" | "medium" | "low", "reason": string }',
+  ].join('\n');
+
+  const userPrompt = [
+    `Candidate title: ${candidate.title}`,
+    '',
+    'Candidate body:',
+    String(candidate.body || ''),
+    '',
+    'Source code:',
+    codeContext,
+  ].join('\n');
+
+  return callLLM(systemPrompt, userPrompt, 0.1);
+}
+
+async function createIssue(title, body, verificationNotes = []) {
+  const notesSection =
+    verificationNotes.length > 0
+      ? `\n\n### Multi-Pass Verification\n${verificationNotes.map((n) => `- ${n}`).join('\n')}`
+      : '';
   const footer =
-    '\n\n---\n_Issue ini dibuat secara otomatis oleh workflow audit kode mingguan **read-only** (`weekly-code-audit.yml`). Silakan verifikasi manual sebelum melakukan perubahan._';
+    `${notesSection}\n\n---\n_Issue ini dibuat secara otomatis oleh workflow audit kode mingguan **read-only** (\`weekly-code-audit.yml\`, 3-pass Hunter + 2x Verifier). Silakan verifikasi manual sebelum melakukan perubahan._`;
 
   const res = await fetch(`${GITHUB_API}/repos/${REPO}/issues`, {
     method: 'POST',
@@ -307,19 +338,54 @@ async function main() {
     return;
   }
 
+  // Pass 1: Hunter
   const result = await runAudit(context, openIssues);
   const confidence = String(result?.confidence || 'low').toLowerCase();
   if (
-    result?.shouldCreateIssue === true &&
-    confidence === 'high' &&
-    typeof result.title === 'string' &&
-    result.title.trim()
+    result?.shouldCreateIssue !== true ||
+    confidence !== 'high' ||
+    typeof result.title !== 'string' ||
+    !result.title.trim()
   ) {
-    const issue = await createIssue(result.title.trim(), String(result.body || '').trim());
-    console.log(`Created issue #${issue.number} (confidence=${confidence}): ${issue.html_url}`);
-  } else {
-    console.log(`No high-confidence findings in this batch (shouldCreateIssue=${result?.shouldCreateIssue}, confidence=${confidence}). Skipping issue creation.`);
+    console.log(`Pass 1 rejected (shouldCreateIssue=${result?.shouldCreateIssue}, confidence=${confidence}). Skipping issue creation.`);
+    return;
   }
+  console.log(`Pass 1 candidate (high): ${result.title.trim()}`);
+
+  // Pass 2: Linux kernel idiom & sentinel cursor verifier
+  const pass2 = await verifyFinding(
+    'Pass 2 (Kernel Idiom Verifier)',
+    'Specifically check for standard Linux 4.9 idioms that look like bugs to naive reviewers: list_entry() sentinel cursors for list_for_each_entry_continue*(), container_of(), RCU lifetimes, spinlock/mutex guards, ERR_PTR/IS_ERR, and error-path goto labels.',
+    context,
+    result
+  );
+  const p2Conf = String(pass2?.confidence || 'low').toLowerCase();
+  if (pass2?.confirmed !== true || p2Conf !== 'high') {
+    console.log(`Pass 2 rejected (confirmed=${pass2?.confirmed}, confidence=${p2Conf}): ${pass2?.reason || 'no reason'}`);
+    return;
+  }
+  console.log(`Pass 2 confirmed (high): ${pass2?.reason || 'ok'}`);
+
+  // Pass 3: Unseen caller / context & A20s reachability verifier
+  const pass3 = await verifyFinding(
+    'Pass 3 (Context & Reachability Verifier)',
+    'Specifically check whether this finding depends on unseen callers, headers, Kconfig flags, or macros not present in the snippet, or whether it is actually unreachable/irrelevant on Samsung Galaxy A20s (SM-A207F, ARM64 Android 11). If not 100% self-contained and verifiable from the snippet alone, reject it.',
+    context,
+    result
+  );
+  const p3Conf = String(pass3?.confidence || 'low').toLowerCase();
+  if (pass3?.confirmed !== true || p3Conf !== 'high') {
+    console.log(`Pass 3 rejected (confirmed=${pass3?.confirmed}, confidence=${p3Conf}): ${pass3?.reason || 'no reason'}`);
+    return;
+  }
+  console.log(`Pass 3 confirmed (high): ${pass3?.reason || 'ok'}`);
+
+  const verificationNotes = [
+    `**Pass 2 (Kernel Idiom Verifier):** ${String(pass2?.reason || 'confirmed').trim()}`,
+    `**Pass 3 (Context & Reachability Verifier):** ${String(pass3?.reason || 'confirmed').trim()}`,
+  ];
+  const issue = await createIssue(result.title.trim(), String(result.body || '').trim(), verificationNotes);
+  console.log(`Created verified issue #${issue.number}: ${issue.html_url}`);
 }
 
 main().catch((err) => {
