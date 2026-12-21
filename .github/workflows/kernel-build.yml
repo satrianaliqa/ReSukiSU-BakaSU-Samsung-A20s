@@ -4,9 +4,25 @@ on:
   push:
     branches:
       - "**"
+    paths-ignore:
+      - "**.md"
+      - ".github/copilot-instructions.md"
+      - ".github/dependabot.yml"
+      - ".github/scripts/**"
+      - ".github/workflows/daily-upstream-check.yml"
+      - ".github/workflows/weekly-code-audit.yml"
+      - ".github/workflows/sync-dev-to-main.yml"
   pull_request:
     branches:
       - "**"
+    paths-ignore:
+      - "**.md"
+      - ".github/copilot-instructions.md"
+      - ".github/dependabot.yml"
+      - ".github/scripts/**"
+      - ".github/workflows/daily-upstream-check.yml"
+      - ".github/workflows/weekly-code-audit.yml"
+      - ".github/workflows/sync-dev-to-main.yml"
   workflow_dispatch:
     inputs:
       release_tag:
