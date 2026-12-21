@@ -40,6 +40,49 @@ const MODELS_API = AI_BASE_URL.replace(/\/+$/, '').endsWith('/chat/completions')
   ? AI_BASE_URL.replace(/\/+$/, '')
   : `${AI_BASE_URL.replace(/\/+$/, '')}/chat/completions`;
 
+const PRIORITY_PREFIXES = [
+  'drivers/android/',
+  'drivers/input/fingerprint/',
+  'drivers/input/misc/qpnp-power-on.c',
+  'drivers/input/touchscreen/',
+  'drivers/gpu/msm/',
+  'drivers/media/platform/msm/camera_v2/',
+  'drivers/char/adsprpc',
+  'drivers/staging/android/ion/',
+  'drivers/net/wireguard/',
+  'fs/susfs',
+  'fs/overlayfs/',
+  'fs/sdcardfs/',
+  'net/netfilter/',
+  'net/ipv4/tcp_bbr.c',
+  'net/sched/sch_fq.c',
+  'security/selinux/',
+  'kernel/module.c',
+  'ci/',
+  'anykernel/',
+  'build_kernel.sh',
+];
+
+const NON_TARGET_ARCHES = new Set([
+  'alpha', 'arc', 'arm', 'avr32', 'blackfin', 'c6x', 'cris', 'frv', 'h8300',
+  'hexagon', 'ia64', 'm32r', 'm68k', 'metag', 'microblaze', 'mips', 'mn10300',
+  'nios2', 'openrisc', 'parisc', 'powerpc', 's390', 'score', 'sh', 'sparc',
+  'tile', 'um', 'unicore32', 'x86', 'xtensa',
+]);
+
+function isExcludedPath(relPath) {
+  const parts = relPath.split(path.sep);
+  if (parts[0] === 'arch' && parts.length > 2 && NON_TARGET_ARCHES.has(parts[1])) {
+    return true;
+  }
+  return false;
+}
+
+function isPriorityPath(relPath) {
+  const normalized = relPath.split(path.sep).join('/');
+  return PRIORITY_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
 function collectFiles(dir, rootDir, results = []) {
   let entries;
   try {
@@ -58,7 +101,10 @@ function collectFiles(dir, rootDir, results = []) {
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name);
       if (ALLOWED_EXT.has(ext)) {
-        results.push(path.relative(rootDir, fullPath));
+        const relPath = path.relative(rootDir, fullPath);
+        if (!isExcludedPath(relPath)) {
+          results.push(relPath);
+        }
       }
     }
   }
@@ -103,12 +149,14 @@ async function fetchOpenIssues() {
 }
 
 function buildCodeContext(files, rootDir) {
-  const shuffled = shuffle(files);
+  const priority = shuffle(files.filter(isPriorityPath));
+  const others = shuffle(files.filter((f) => !isPriorityPath(f)));
+  const ordered = [...priority, ...others];
   const chunks = [];
   let totalChars = 0;
   let filesIncluded = 0;
 
-  for (const relPath of shuffled) {
+  for (const relPath of ordered) {
     if (totalChars >= MAX_TOTAL_CHARS) {
       break;
     }
@@ -144,14 +192,24 @@ function buildCodeContext(files, rootDir) {
 
 async function runAudit(codeContext, openIssues) {
   const systemPrompt = [
-    'You are a skeptical senior Linux kernel & systems engineer performing a weekly read-only code audit.',
-    'Report AT MOST 1 to 2 concrete, high-signal findings (real bugs, edge cases, logic flaws, memory/FD leaks, security issues, or clear dead code).',
-    'STRICTLY DO NOT nitpick style, naming, comments, or formatting.',
-    'STRICTLY DO NOT duplicate or overlap with any existing open issue listed by the user.',
-    'Every finding MUST cite the exact file path and exact line number(s) from the provided numbered source code.',
-    'If there are no concrete, verifiable findings in this batch, return shouldCreateIssue: false.',
+    'You are a skeptical senior Linux kernel (4.9.227 ARM64) & systems engineer performing a weekly read-only code audit.',
+    'Repository context:',
+    '- Target: Samsung Galaxy A20s (SM-A207F, Qualcomm SDM450/MSM8953, non-GKI Android 11 One UI 3.1).',
+    '- Stack: Linux 4.9.227 + BakaSU (ReSukiSU) + SUSFS v2.3.0.',
+    '- Intentional invariants (DO NOT flag as bugs):',
+    '  1. Kernel version string stays 4.9.227-perf+ to preserve vendor module vermagic compatibility.',
+    '  2. Build identity uses KBUILD_BUILD_USER/KBUILD_BUILD_HOST without root/KSU keywords for stealth.',
+    '  3. drivers/android/binder.c must ALWAYS release BINDER_TYPE_FDA FDs on BC_FREE_BUFFER.',
+    '  4. arch/arm64/configs/a20s_eur_open_defconfig keeps CONFIG_DEFAULT_BBR=y and CONFIG_DEFAULT_NOOP=y.',
+    'Audit rules:',
+    '- Report AT MOST 1 to 2 concrete, high-signal findings (real bugs, memory/FD/IRQ leaks, race conditions, security flaws, logic bugs, or clear dead code).',
+    '- STRICTLY DO NOT nitpick style, naming, comments, formatting, or speculative micro-optimizations.',
+    '- STRICTLY DO NOT duplicate or overlap with any existing open issue listed by the user.',
+    '- Anti-hallucination rule: if verifying a finding requires macros, structs, or callers not visible in the provided snippet, DO NOT guess — set shouldCreateIssue: false and confidence: "low".',
+    '- Every finding MUST cite the exact file path, exact line number(s), concrete trigger/impact, and a minimal suggested fix direction.',
+    '- Only set shouldCreateIssue: true when confidence is "high" and the bug is verifiable from the visible code alone.',
     'Respond ONLY with a valid JSON object matching this exact schema:',
-    '{ "shouldCreateIssue": boolean, "title": string, "body": string }',
+    '{ "shouldCreateIssue": boolean, "confidence": "high" | "medium" | "low", "title": string, "body": string }',
   ].join('\n');
 
   const issuesSection =
@@ -250,11 +308,17 @@ async function main() {
   }
 
   const result = await runAudit(context, openIssues);
-  if (result?.shouldCreateIssue === true && typeof result.title === 'string' && result.title.trim()) {
+  const confidence = String(result?.confidence || 'low').toLowerCase();
+  if (
+    result?.shouldCreateIssue === true &&
+    confidence === 'high' &&
+    typeof result.title === 'string' &&
+    result.title.trim()
+  ) {
     const issue = await createIssue(result.title.trim(), String(result.body || '').trim());
-    console.log(`Created issue #${issue.number}: ${issue.html_url}`);
+    console.log(`Created issue #${issue.number} (confidence=${confidence}): ${issue.html_url}`);
   } else {
-    console.log('No concrete findings in this batch. Skipping issue creation.');
+    console.log(`No high-confidence findings in this batch (shouldCreateIssue=${result?.shouldCreateIssue}, confidence=${confidence}). Skipping issue creation.`);
   }
 }
 
