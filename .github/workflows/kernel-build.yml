@@ -143,14 +143,14 @@ jobs:
           else
             LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
             if [ -z "$LATEST_TAG" ]; then
-              RELEASE_TAG="v1.0.0"
+              RELEASE_TAG="v1.0.000"
             else
               VER="${LATEST_TAG#v}"
               MAJOR="${VER%%.*}"
               REST="${VER#*.}"
               MINOR="${REST%%.*}"
               PATCH="${REST#*.}"
-              RELEASE_TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
             fi
           fi
           RELEASE_VERSION="${RELEASE_TAG#v}" bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
@@ -197,14 +197,14 @@ jobs:
           else
             LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
             if [ -z "$LATEST_TAG" ]; then
-              RELEASE_TAG="v1.0.0"
+              RELEASE_TAG="v1.0.000"
             else
               VER="${LATEST_TAG#v}"
               MAJOR="${VER%%.*}"
               REST="${VER#*.}"
               MINOR="${REST%%.*}"
               PATCH="${REST#*.}"
-              RELEASE_TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
             fi
           fi
 
