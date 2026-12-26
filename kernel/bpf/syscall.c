@@ -24,7 +24,10 @@
 
 DEFINE_PER_CPU(int, bpf_prog_active);
 
-int sysctl_unprivileged_bpf_disabled __read_mostly = 1;
+/* Must stay 0 on Android 11 (4.9): netd drops CAP_SYS_ADMIN and needs bpf()
+ * for /sys/fs/bpf maps; Android enforces app BPF restrictions via SELinux.
+ */
+int sysctl_unprivileged_bpf_disabled __read_mostly;
 
 static LIST_HEAD(bpf_map_types);
 

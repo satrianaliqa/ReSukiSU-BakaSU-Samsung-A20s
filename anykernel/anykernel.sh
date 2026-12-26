@@ -243,8 +243,12 @@ a20s_fix_boot_image() {
     $(_fb_page_align "$_fb_r_sz" "$_fb_pg_sz") + \
     $(_fb_page_align "$_fb_s_sz" "$_fb_pg_sz") + \
     $(_fb_page_align "$_fb_dtbo_sz" "$_fb_pg_sz") ))
-  if [ -n "${_AK3_BOOT_NEW_SZ:-}" ] && [ "$_AK3_BOOT_NEW_SZ" -gt "$_fb_actual_sz" ]; then
-    _fb_actual_sz="$_AK3_BOOT_NEW_SZ"
+  # Account for Samsung SEANDROIDENFORCE trailer (16 bytes) if present.
+  # Never use padded boot-new.img size (magiskboot pads to full 64 MiB partition).
+  _fb_se_magic="5345414e44524f4944454e464f524345"
+  if [ "$(( _fb_actual_sz + 16 ))" -le "$_fb_part_size" ] && \
+     [ "$(_fb_read_hex_part "$_fb_dev" "$_fb_actual_sz" 16)" = "$_fb_se_magic" ]; then
+    _fb_actual_sz=$(( _fb_actual_sz + 16 ))
   fi
 
   # Read last 4096-byte block of the 64 MiB boot partition
@@ -458,9 +462,6 @@ ui_print "- Target boot partition: $BLOCK";
 a20s_precheck_boot "$BLOCK" "$AKHOME";
 split_boot;
 flash_boot;
-
-_AK3_BOOT_NEW_SZ=""
-[ -f "$AKHOME/boot-new.img" ] && _AK3_BOOT_NEW_SZ="$(wc -c < "$AKHOME/boot-new.img" | tr -d ' \n\r\t')"
 
 # Free AK3 temp files before running in-place SignerVer02 / AVB footer fix
 rm -rf "$AKHOME/boot.img" "$AKHOME/boot-new.img" "$AKHOME/split_img" "$AKHOME/Image.gz-dtb";
