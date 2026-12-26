@@ -118,8 +118,8 @@ jobs:
           import re, subprocess, tempfile
           from pathlib import Path
           src = Path("anykernel/anykernel.sh").read_text()
-          blocks = re.findall(r"cat << 'EOF' > /data/adb/service\.d/([^\n]+)\n(.*?)\nEOF", src, re.S)
-          assert len(blocks) == 2, f"Expected 2 embedded scripts, got {len(blocks)}"
+          blocks = re.findall(r"cat << 'EOF' > /data/adb/(?:service|post-fs-data)\.d/([^\n]+)\n(.*?)\nEOF", src, re.S)
+          assert len(blocks) == 3, f"Expected 3 embedded scripts, got {len(blocks)}"
           for name, body in blocks:
               with tempfile.NamedTemporaryFile("w", suffix=".sh") as f:
                   f.write(body + "\n")

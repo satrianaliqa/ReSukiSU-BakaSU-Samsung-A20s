@@ -360,7 +360,26 @@ a20s_install_boot_helpers() {
     ui_print "- Skipping A20s boot helpers (/data/adb not writable in recovery)."
     return 0
   fi
-  mkdir -p /data/adb/service.d
+  mkdir -p /data/adb/post-fs-data.d /data/adb/service.d
+  cat << 'EOF' > /data/adb/post-fs-data.d/15-cnss-sepolicy.sh
+#!/system/bin/sh
+# Stock A20s vendor_sepolicy.cil omits wifi_vendor_wpa_socket rules for wcnss_service.
+# Without them, cnss-daemon fails bind(/data/vendor/wifi/sockets/cnss_user_server),
+# clobbers errno to 0 while storing a closed fd that liblog reuses for /dev/pmsg0,
+# and spins poll() at ~42% CPU with millions of SELinux AVC denials.
+KSUD=""
+if [ -x /data/adb/ksud ]; then
+  KSUD=/data/adb/ksud
+elif command -v ksud >/dev/null 2>&1; then
+  KSUD="$(command -v ksud)"
+fi
+[ -n "$KSUD" ] || exit 0
+"$KSUD" sepolicy patch "allow wcnss_service wifi_vendor_wpa_socket dir { search write add_name remove_name getattr open read }" >/dev/null 2>&1 || true
+"$KSUD" sepolicy patch "allow wcnss_service wifi_vendor_wpa_socket sock_file { create unlink getattr setattr read write }" >/dev/null 2>&1 || true
+EOF
+  chmod 0755 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh
+  chown 0:0 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh 2>/dev/null || true
+  chcon u:object_r:adb_data_file:s0 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh 2>/dev/null || true
   cat << 'EOF' > /data/adb/service.d/10-keymaster-hmac.sh
 #!/system/bin/sh
 # Only needed when FBE encryption is disabled (ro.crypto.state != encrypted);
@@ -430,7 +449,7 @@ EOF
   chmod 0755 /data/adb/service.d/99-a20s-tune.sh
   chown 0:0 /data/adb/service.d/99-a20s-tune.sh 2>/dev/null || true
   chcon u:object_r:adb_data_file:s0 /data/adb/service.d/99-a20s-tune.sh 2>/dev/null || true
-  ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + tuning)."
+  ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + CNSS sepolicy + tuning)."
 }
 
 # boot install
