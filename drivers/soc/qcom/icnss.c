@@ -1842,14 +1842,15 @@ static int wlfw_athdiag_read_send_sync_msg(struct icnss_priv *priv,
 		goto out;
 	}
 
-	if (!resp->data_valid || resp->data_len < data_len) {
+	if (!resp->data_valid || resp->data_len < data_len ||
+	    resp->data_len > data_len) {
 		icnss_pr_err("Athdiag read data is invalid, data_valid = %u, data_len = %u\n",
 			     resp->data_valid, resp->data_len);
 		ret = -EINVAL;
 		goto out;
 	}
 
-	memcpy(data, resp->data, resp->data_len);
+	memcpy(data, resp->data, data_len);
 
 out:
 	kfree(resp);
@@ -2292,6 +2293,7 @@ static int icnss_driver_event_server_exit(void *data)
 		qpnp_adc_tm_disable_chan_meas(penv->adc_tm_dev,
 					      &penv->vph_monitor_params);
 
+	cancel_work_sync(&penv->qmi_recv_msg_work);
 	qmi_handle_destroy(penv->wlfw_clnt);
 
 	clear_bit(ICNSS_WLFW_QMI_CONNECTED, &penv->state);
@@ -2815,6 +2817,7 @@ static void icnss_driver_event_work(struct work_struct *work)
 		default:
 			icnss_pr_err("Invalid Event type: %d", event->type);
 			kfree(event);
+			spin_lock_irqsave(&penv->event_lock, flags);
 			continue;
 		}
 
@@ -3166,7 +3169,7 @@ static int icnss_get_service_location_notify(struct notifier_block *nb,
 
 free_handle:
 	for (i = 0; i < pd->total_domains; i++) {
-		if (notifier[i].handle)
+		if (!IS_ERR_OR_NULL(notifier[i].handle))
 			service_notif_unregister_notifier(notifier[i].handle,
 					&priv->service_notifier_nb);
 	}
@@ -3684,7 +3687,7 @@ int icnss_get_irq(struct device *dev, int ce_id)
 	if (!penv || !penv->pdev || !dev)
 		return -ENODEV;
 
-	if (ce_id >= ICNSS_MAX_IRQ_REGISTRATIONS)
+	if (ce_id < 0 || ce_id >= ICNSS_MAX_IRQ_REGISTRATIONS)
 		return -EINVAL;
 
 	irq = penv->ce_irqs[ce_id];
@@ -4605,6 +4608,7 @@ static const struct file_operations icnss_regwrite_fops = {
 	.read		= seq_read,
 	.write          = icnss_regwrite_write,
 	.open           = icnss_regwrite_open,
+	.release        = single_release,
 	.owner          = THIS_MODULE,
 	.llseek		= seq_lseek,
 };
@@ -4732,6 +4736,7 @@ static const struct file_operations icnss_regread_fops = {
 	.read           = seq_read,
 	.write          = icnss_regread_write,
 	.open           = icnss_regread_open,
+	.release        = single_release,
 	.owner          = THIS_MODULE,
 	.llseek         = seq_lseek,
 };

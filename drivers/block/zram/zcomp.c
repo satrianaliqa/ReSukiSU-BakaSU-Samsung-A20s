@@ -226,6 +226,7 @@ cleanup:
 	for_each_online_cpu(cpu)
 		__zcomp_cpu_notifier(comp, CPU_UP_CANCELED, cpu);
 	cpu_notifier_register_done();
+	free_percpu(comp->stream);
 	return -ENOMEM;
 }
 

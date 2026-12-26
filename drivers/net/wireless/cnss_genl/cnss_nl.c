@@ -13,6 +13,7 @@
 #include <net/genetlink.h>
 #include <net/cnss_nl.h>
 #include <linux/module.h>
+#include <linux/rwsem.h>
 
 #define CLD80211_GENL_NAME "cld80211"
 
@@ -51,6 +52,7 @@ struct cld80211_nl_data {
 };
 
 static struct cld80211_nl_data nl_data;
+static DECLARE_RWSEM(cld80211_cb_sem);
 
 static inline struct cld80211_nl_data *get_local_ctx(void)
 {
@@ -74,14 +76,12 @@ static int cld80211_pre_doit(const struct genl_ops *ops, struct sk_buff *skb,
 			     struct genl_info *info)
 {
 	u8 cmd_id = ops->cmd;
-	struct cld80211_nl_data *nl = get_local_ctx();
 
 	if (cmd_id < 1 || cmd_id > CLD80211_MAX_COMMANDS) {
-		pr_err("CLD80211: Command Not supported: %u\n", cmd_id);
+		pr_err_ratelimited("CLD80211: Command Not supported: %u\n",
+				   cmd_id);
 		return -EOPNOTSUPP;
 	}
-	info->user_ptr[0] = nl->cld_ops[cmd_id - 1].cb;
-	info->user_ptr[1] = nl->cld_ops[cmd_id - 1].cb_ctx;
 
 	return 0;
 }
@@ -108,8 +108,10 @@ int register_cld_cmd_cb(u8 cmd_id, cld80211_cb func, void *cb_ctx)
 		return -EINVAL;
 	}
 
+	down_write(&cld80211_cb_sem);
 	nl->cld_ops[cmd_id - 1].cb = func;
 	nl->cld_ops[cmd_id - 1].cb_ctx = cb_ctx;
+	up_write(&cld80211_cb_sem);
 
 	return 0;
 }
@@ -125,8 +127,10 @@ int deregister_cld_cmd_cb(u8 cmd_id)
 		return -EINVAL;
 	}
 
+	down_write(&cld80211_cb_sem);
 	nl->cld_ops[cmd_id - 1].cb = NULL;
 	nl->cld_ops[cmd_id - 1].cb_ctx = NULL;
+	up_write(&cld80211_cb_sem);
 
 	return 0;
 }
@@ -140,26 +144,39 @@ EXPORT_SYMBOL(cld80211_get_genl_family);
 
 static int cld80211_doit(struct sk_buff *skb, struct genl_info *info)
 {
+	u8 cmd_id = info->genlhdr->cmd;
+	struct cld80211_nl_data *nl = get_local_ctx();
 	cld80211_cb cld_cb;
 	void *cld_ctx;
+	int ret = 0;
 
-	cld_cb = info->user_ptr[0];
-
-	if (!cld_cb) {
-		pr_err("CLD80211: Not supported\n");
+	if (cmd_id < 1 || cmd_id > CLD80211_MAX_COMMANDS) {
+		pr_err_ratelimited("CLD80211: Command Not supported: %u\n",
+				   cmd_id);
 		return -EOPNOTSUPP;
 	}
-	cld_ctx = info->user_ptr[1];
+
+	down_read(&cld80211_cb_sem);
+	cld_cb = nl->cld_ops[cmd_id - 1].cb;
+	if (!cld_cb) {
+		pr_err_ratelimited("CLD80211: Not supported\n");
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+	cld_ctx = nl->cld_ops[cmd_id - 1].cb_ctx;
 
 	if (info->attrs[CLD80211_ATTR_VENDOR_DATA]) {
 		cld_cb(nla_data(info->attrs[CLD80211_ATTR_VENDOR_DATA]),
 		       nla_len(info->attrs[CLD80211_ATTR_VENDOR_DATA]),
 		       cld_ctx, info->snd_portid);
 	} else {
-		pr_err("CLD80211: No CLD80211_ATTR_VENDOR_DATA\n");
-		return -EINVAL;
+		pr_err_ratelimited("CLD80211: No CLD80211_ATTR_VENDOR_DATA\n");
+		ret = -EINVAL;
 	}
-	return 0;
+
+out:
+	up_read(&cld80211_cb_sem);
+	return ret;
 }
 
 static int __cld80211_init(void)

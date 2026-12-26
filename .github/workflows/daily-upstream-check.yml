@@ -21,6 +21,7 @@ jobs:
         with:
           sparse-checkout: |
             .github/workflows/kernel-build.yml
+            ci/check-kernel-source.sh
           sparse-checkout-cone-mode: false
 
       - name: Check BakaSU, SUSFS, and Samsung kernel upstreams
@@ -30,8 +31,8 @@ jobs:
           set -euo pipefail
 
           REPO="${GITHUB_REPOSITORY}"
-          PINNED_BAKASU=$(grep -oE '[0-9a-f]{40}' .github/workflows/kernel-build.yml | sed -n '2p' || true)
-          LATEST_BAKASU=$(git ls-remote https://github.com/Baka-SU/BakaSU.git HEAD | awk '{print $1}')
+          PINNED_BAKASU=$(grep -E '^KSU_COMMIT=' ci/check-kernel-source.sh | cut -d'"' -f2 || true)
+          LATEST_BAKASU=$(git ls-remote https://github.com/Baka-SU/BakaSU.git HEAD | awk '{print $1}' || true)
           LATEST_BAKASU_TAG=$(gh api repos/Baka-SU/BakaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo "unknown")
           LATEST_SUSFS=$(git ls-remote https://github.com/wxx9248/susfs4ksu.git refs/heads/kernel-4.9-v2.1 | awk '{print $1}' || true)
           LATEST_SAMSUNG=$(git ls-remote https://github.com/satrianaliqa/android_kernel_samsung_a20s.git HEAD | awk '{print $1}' || true)
@@ -42,24 +43,36 @@ jobs:
           echo "Latest Samsung: ${LATEST_SAMSUNG:-unknown}"
 
           create_issue_if_missing() {
-            local title="$1"
-            local body="$2"
+            local match_prefix="$1"
+            local title="$2"
+            local body="$3"
             local existing
-            existing=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq 'length')
+            existing=$(gh issue list --repo "$REPO" --state open --search "\"$match_prefix\" in:title" --json number --jq 'length')
             if [ "$existing" -eq 0 ]; then
               gh issue create --repo "$REPO" --title "$title" --body "$body"
               echo "Created issue: $title"
             else
-              echo "Issue already open: $title"
+              echo "Issue already open matching: $match_prefix"
             fi
           }
 
           if [ -n "${PINNED_BAKASU:-}" ] && [ -n "${LATEST_BAKASU:-}" ] && [ "$PINNED_BAKASU" != "$LATEST_BAKASU" ]; then
             SHORT_NEW="${LATEST_BAKASU:0:8}"
             SHORT_OLD="${PINNED_BAKASU:0:8}"
+            ISSUE_BODY="$(cat <<EOF
+          New upstream commit detected in **Baka-SU/BakaSU**.
+
+          - Pinned in \`ci/check-kernel-source.sh\`: \`${PINNED_BAKASU}\` (\`${SHORT_OLD}\`)
+          - Latest upstream HEAD: \`${LATEST_BAKASU}\` (\`${SHORT_NEW}\`)
+          - Latest release tag: \`${LATEST_BAKASU_TAG}\`
+
+          Please review changes and test on branch \`dev\` before syncing to \`main\`.
+          EOF
+          )"
             create_issue_if_missing \
+              "[upstream] BakaSU update available:" \
               "[upstream] BakaSU update available: ${SHORT_NEW} (${LATEST_BAKASU_TAG})" \
-              "New upstream commit detected in **Baka-SU/BakaSU**.\n\n- Pinned in \`kernel-build.yml\`: \`${PINNED_BAKASU}\` (\`${SHORT_OLD}\`)\n- Latest upstream HEAD: \`${LATEST_BAKASU}\` (\`${SHORT_NEW}\`)\n- Latest release tag: \`${LATEST_BAKASU_TAG}\`\n\nPlease review changes and test on branch \`dev\` before syncing to \`main\`."
+              "$ISSUE_BODY"
           fi
 
           if [ -n "${LATEST_SUSFS:-}" ]; then

@@ -544,3 +544,23 @@ int qcedev_check_and_unmap_buffer(void *handle, int fd)
 
 	return 0;
 }
+
+void qcedev_unmap_all_buffers(void *handle)
+{
+	struct qcedev_reg_buf_info *binfo = NULL, *dummy = NULL;
+	struct qcedev_mem_client *mem_client = NULL;
+	struct qcedev_handle *qce_hndl = handle;
+
+	if (!handle || !qce_hndl->cntl || !qce_hndl->cntl->mem_client)
+		return;
+
+	mem_client = qce_hndl->cntl->mem_client;
+	mutex_lock(&qce_hndl->registeredbufs.lock);
+	list_for_each_entry_safe(binfo, dummy,
+		&qce_hndl->registeredbufs.list, list) {
+		qcedev_unmap_buffer(qce_hndl, mem_client, binfo);
+		list_del(&binfo->list);
+		kfree(binfo);
+	}
+	mutex_unlock(&qce_hndl->registeredbufs.lock);
+}

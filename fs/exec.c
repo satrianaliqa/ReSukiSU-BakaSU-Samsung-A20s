@@ -1683,6 +1683,7 @@ extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *ar
 			void *envp, int *flags);
 extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
 				void *envp, int *flags);
+extern void ksu_handle_execve_fail(void);
 #endif
 
 /*
@@ -1842,6 +1843,10 @@ out_files:
 	if (displaced)
 		reset_files_struct(displaced);
 out_ret:
+#ifdef CONFIG_KSU_SUSFS
+	if (unlikely(retval < 0))
+		ksu_handle_execve_fail();
+#endif
 	putname(filename);
 	return retval;
 }

@@ -16,6 +16,10 @@
 #include <linux/ptrace.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+#include <linux/fs.h>
+#include <linux/susfs_def.h>
+#endif
 
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
@@ -101,6 +105,24 @@ static int process_vm_rw_single_vec(unsigned long addr,
 	while (!rc && nr_pages && iov_iter_count(iter)) {
 		int pages = min(nr_pages, max_pages_per_loop);
 		size_t bytes;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		if (susfs_is_current_proc_umounted_app()) {
+			struct vm_area_struct *vma;
+			unsigned long end = pa + (unsigned long)pages * PAGE_SIZE;
+
+			down_read(&mm->mmap_sem);
+			for (vma = find_vma(mm, pa); vma && vma->vm_start < end;
+			     vma = vma->vm_next) {
+				if (vma->vm_file &&
+				    SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {
+					up_read(&mm->mmap_sem);
+					return -EFAULT;
+				}
+			}
+			up_read(&mm->mmap_sem);
+		}
+#endif
 
 		/*
 		 * Get the pages we're interested in.  We must

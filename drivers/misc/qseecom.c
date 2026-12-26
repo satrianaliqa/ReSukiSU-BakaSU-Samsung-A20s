@@ -1728,25 +1728,34 @@ static int qseecom_set_client_mem_param(struct qseecom_dev_handle *data,
 			req.sb_len))
 		return -EFAULT;
 
+	if (data->client.ihandle) {
+		pr_err("Client shared buffer already set\n");
+		return -EINVAL;
+	}
+
 	/* Get the handle of the shared fd */
 	data->client.ihandle = ion_import_dma_buf_fd(qseecom.ion_clnt,
 						req.ifd_data_fd);
 	if (IS_ERR_OR_NULL(data->client.ihandle)) {
 		pr_err("Ion client could not retrieve the handle\n");
+		data->client.ihandle = NULL;
 		return -ENOMEM;
 	}
 	/* Get the physical address of the ION BUF */
 	ret = ion_phys(qseecom.ion_clnt, data->client.ihandle, &pa, &len);
 	if (ret) {
-
 		pr_err("Cannot get phys_addr for the Ion Client, ret = %d\n",
 			ret);
+		ion_free(qseecom.ion_clnt, data->client.ihandle);
+		data->client.ihandle = NULL;
 		return ret;
 	}
 
 	if (len < req.sb_len) {
 		pr_err("Requested length (0x%x) is > allocated (%zu)\n",
 			req.sb_len, len);
+		ion_free(qseecom.ion_clnt, data->client.ihandle);
+		data->client.ihandle = NULL;
 		return -EINVAL;
 	}
 	/* Populate the structure for sending scm call to load image */
@@ -1754,6 +1763,9 @@ static int qseecom_set_client_mem_param(struct qseecom_dev_handle *data,
 							data->client.ihandle);
 	if (IS_ERR_OR_NULL(data->client.sb_virt)) {
 		pr_err("ION memory mapping for client shared buf failed\n");
+		ion_free(qseecom.ion_clnt, data->client.ihandle);
+		data->client.ihandle = NULL;
+		data->client.sb_virt = NULL;
 		return -ENOMEM;
 	}
 	data->client.sb_phys = (phys_addr_t)pa;
@@ -1810,6 +1822,8 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 
 	qseecom.app_block_ref_cnt++;
 	while (resp->result == QSEOS_RESULT_INCOMPLETE) {
+		bool found = false;
+
 		lstnr = resp->data;
 		/*
 		 * Wake up blocking lsitener service with the lstnr id
@@ -1818,6 +1832,7 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 		list_for_each_entry(ptr_svc,
 				&qseecom.registered_listener_list_head, list) {
 			if (ptr_svc->svc.listener_id == lstnr) {
+				found = true;
 				ptr_svc->listener_in_use = true;
 				ptr_svc->rcv_req_flag = 1;
 				rc = msm_ion_do_cache_op(qseecom.ion_clnt,
@@ -1835,7 +1850,7 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 			}
 		}
 
-		if (ptr_svc == NULL) {
+		if (!found) {
 			pr_err("Listener Svc %d does not exist\n", lstnr);
 			rc = -EINVAL;
 			status = QSEOS_RESULT_FAILURE;
@@ -2148,6 +2163,8 @@ static int __qseecom_reentrancy_process_incomplete_cmd(
 	struct sglist_info *table = NULL;
 
 	while (ret == 0 && resp->result == QSEOS_RESULT_INCOMPLETE) {
+		bool found = false;
+
 		lstnr = resp->data;
 		/*
 		 * Wake up blocking lsitener service with the lstnr id
@@ -2156,6 +2173,7 @@ static int __qseecom_reentrancy_process_incomplete_cmd(
 		list_for_each_entry(ptr_svc,
 				&qseecom.registered_listener_list_head, list) {
 			if (ptr_svc->svc.listener_id == lstnr) {
+				found = true;
 				ptr_svc->listener_in_use = true;
 				ptr_svc->rcv_req_flag = 1;
 				rc = msm_ion_do_cache_op(qseecom.ion_clnt,
@@ -2173,7 +2191,7 @@ static int __qseecom_reentrancy_process_incomplete_cmd(
 			}
 		}
 
-		if (ptr_svc == NULL) {
+		if (!found) {
 			pr_err("Listener Svc %d does not exist\n", lstnr);
 			rc = -EINVAL;
 			status = QSEOS_RESULT_FAILURE;
@@ -3947,12 +3965,18 @@ static int __qseecom_update_cmd_buf_64(void *msg, bool cleanup,
 				sg_ptr->nents, QSEECOM_MAX_SG_ENTRY);
 			if (cleanup) {
 				if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
-					data->client.sec_buf_fd[i].vbase)
+					data->client.sec_buf_fd[i].vbase) {
 					dma_free_coherent(qseecom.pdev,
 					data->client.sec_buf_fd[i].size,
 					data->client.sec_buf_fd[i].vbase,
 					data->client.sec_buf_fd[i].pbase);
+					data->client.sec_buf_fd[i].vbase = NULL;
+					data->client.sec_buf_fd[i].is_sec_buf_fd = false;
+				}
 			} else {
+				if (__boundary_checks_offset(req, lstnr_resp,
+					data, i, QSEECOM_SG_LIST_BUF_HDR_SZ_64BIT))
+					goto err;
 				ret = __qseecom_allocate_sg_list_buffer(data,
 						field, i, sg_ptr);
 				if (ret) {
@@ -4043,11 +4067,14 @@ cleanup:
 err:
 	for (i = 0; i < MAX_ION_FD; i++)
 		if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
-			data->client.sec_buf_fd[i].vbase)
+			data->client.sec_buf_fd[i].vbase) {
 			dma_free_coherent(qseecom.pdev,
 				data->client.sec_buf_fd[i].size,
 				data->client.sec_buf_fd[i].vbase,
 				data->client.sec_buf_fd[i].pbase);
+			data->client.sec_buf_fd[i].vbase = NULL;
+			data->client.sec_buf_fd[i].is_sec_buf_fd = false;
+		}
 	if (!IS_ERR_OR_NULL(ihandle))
 		ion_free(qseecom.ion_clnt, ihandle);
 	return -ENOMEM;
@@ -4058,9 +4085,12 @@ static int __qseecom_send_modfd_cmd(struct qseecom_dev_handle *data,
 					bool is_64bit_addr)
 {
 	int ret = 0;
+	int send_ret = 0;
+	int cleanup_ret = 0;
 	int i;
 	struct qseecom_send_modfd_cmd_req req;
 	struct qseecom_send_cmd_req send_cmd_req;
+	struct ion_handle *saved_ihandles[MAX_ION_FD] = { NULL };
 
 	ret = copy_from_user(&req, argp, sizeof(req));
 	if (ret) {
@@ -4089,28 +4119,42 @@ static int __qseecom_send_modfd_cmd(struct qseecom_dev_handle *data,
 	req.resp_buf = (void *)__qseecom_uvirt_to_kvirt(data,
 						(uintptr_t)req.resp_buf);
 
+	/* Keep ION handle references alive across the entire TZ command */
+	for (i = 0; i < MAX_ION_FD; i++) {
+		if (req.ifd_data[i].fd > 0) {
+			saved_ihandles[i] = ion_import_dma_buf_fd(
+				qseecom.ion_clnt, req.ifd_data[i].fd);
+			if (IS_ERR_OR_NULL(saved_ihandles[i])) {
+				pr_err("Ion client can't pin handle for fd %d\n",
+					req.ifd_data[i].fd);
+				saved_ihandles[i] = NULL;
+				ret = -ENOMEM;
+				goto out_free_handles;
+			}
+		}
+	}
+
 	if (!is_64bit_addr) {
 		ret = __qseecom_update_cmd_buf(&req, false, data);
 		if (ret)
-			return ret;
-		ret = __qseecom_send_cmd(data, &send_cmd_req);
-		if (ret)
-			return ret;
-		ret = __qseecom_update_cmd_buf(&req, true, data);
-		if (ret)
-			return ret;
+			goto out_free_handles;
+		send_ret = __qseecom_send_cmd(data, &send_cmd_req);
+		cleanup_ret = __qseecom_update_cmd_buf(&req, true, data);
+		ret = send_ret ? send_ret : cleanup_ret;
 	} else {
 		ret = __qseecom_update_cmd_buf_64(&req, false, data);
 		if (ret)
-			return ret;
-		ret = __qseecom_send_cmd(data, &send_cmd_req);
-		if (ret)
-			return ret;
-		ret = __qseecom_update_cmd_buf_64(&req, true, data);
-		if (ret)
-			return ret;
+			goto out_free_handles;
+		send_ret = __qseecom_send_cmd(data, &send_cmd_req);
+		cleanup_ret = __qseecom_update_cmd_buf_64(&req, true, data);
+		ret = send_ret ? send_ret : cleanup_ret;
 	}
 
+out_free_handles:
+	for (i = 0; i < MAX_ION_FD; i++) {
+		if (saved_ihandles[i])
+			ion_free(qseecom.ion_clnt, saved_ihandles[i]);
+	}
 	return ret;
 }
 

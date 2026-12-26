@@ -25,8 +25,8 @@ elif grep -qs 'REPO_NAME := BakaSU' "${ROOT_DIR}/drivers/kernelsu/Kbuild" "${ROO
 	KSU_FLAVOR="BakaSU"
 	KSU_LABEL="BakaSU"
 else
-	KSU_FLAVOR="KernelSU-Next-v3.4.0"
-	KSU_LABEL="KernelSU-Next v3.4.0-legacy"
+	KSU_FLAVOR="BakaSU"
+	KSU_LABEL="BakaSU"
 fi
 
 DEBUG_SUFFIX=""
@@ -62,8 +62,14 @@ rm -rf "${WORK_DIR}/ak3/.git" "${WORK_DIR}/ak3/README.md" "${WORK_DIR}/ak3/LICEN
 	"${WORK_DIR}/ak3/modules" "${WORK_DIR}/ak3/patch" "${WORK_DIR}/ak3/ramdisk"
 
 cp "${IMAGE}" "${WORK_DIR}/ak3/Image.gz-dtb"
-sed "s|__KERNEL_STRING__|${KERNEL_STRING}|g" \
-	"${ROOT_DIR}/anykernel/anykernel.sh" > "${WORK_DIR}/ak3/anykernel.sh"
+python3 - "${ROOT_DIR}/anykernel/anykernel.sh" "${WORK_DIR}/ak3/anykernel.sh" "${KERNEL_STRING}" <<'PY'
+import sys
+src, dst, kstr = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src, "r", encoding="utf-8") as f:
+    text = f.read()
+with open(dst, "w", encoding="utf-8") as f:
+    f.write(text.replace("__KERNEL_STRING__", kstr))
+PY
 chmod 755 "${WORK_DIR}/ak3/anykernel.sh"
 
 mkdir -p "${OUT_DIR}"

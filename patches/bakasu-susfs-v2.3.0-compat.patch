@@ -1,3 +1,32 @@
+diff --git a/kernel/feature/kernel_umount.c b/kernel/feature/kernel_umount.c
+index d0ddc7c9..8a9e89e4 100644
+--- a/kernel/feature/kernel_umount.c
++++ b/kernel/feature/kernel_umount.c
+@@ -84,7 +84,7 @@ static void do_umount_for_current_task()
+     struct mount_entry *entry;
+     down_read(&mount_list_lock);
+     list_for_each_entry (entry, &mount_list, list) {
+-        pr_info("%s: unmounting: %s flags: 0x%x\n", __func__, entry->umountable, entry->flags);
++        pr_debug("%s: unmounting: %s flags: 0x%x\n", __func__, entry->umountable, entry->flags);
+         try_umount(entry->umountable, entry->flags);
+     }
+     up_read(&mount_list_lock);
+@@ -125,13 +125,13 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
+     }
+ 
+     // umount the target mnt
+-    pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
++    pr_debug("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
+ 
+     saved = override_creds(ksu_cred);
+ 
+     down_read(&mount_list_lock);
+     list_for_each_entry (entry, &mount_list, list) {
+-        pr_info("%s: unmounting: %s flags 0x%x\n", __func__, entry->umountable, entry->flags);
++        pr_debug("%s: unmounting: %s flags 0x%x\n", __func__, entry->umountable, entry->flags);
+         try_umount(entry->umountable, entry->flags);
+     }
+     up_read(&mount_list_lock);
 diff --git a/kernel/feature/selinux_hide/selinux_hide.c b/kernel/feature/selinux_hide/selinux_hide.c
 index aa901971..f312e667 100644
 --- a/kernel/feature/selinux_hide/selinux_hide.c
@@ -43,11 +72,24 @@ index aa901971..f312e667 100644
      extern struct page *selinux_status_page;
  #endif
 diff --git a/kernel/feature/selinux_hide/selinux_hide_auto.c b/kernel/feature/selinux_hide/selinux_hide_auto.c
-index 5ee0c697..dbc79bd7 100644
+index 5ee0c697..05b77358 100644
 --- a/kernel/feature/selinux_hide/selinux_hide_auto.c
 +++ b/kernel/feature/selinux_hide/selinux_hide_auto.c
-@@ -129,7 +129,7 @@ static void (*audit_log_n_untrustedstring_fn)(struct audit_buffer *ab, const cha
-                                             u16 tclass, u32 permissions, const char *reason) = ksu_security_dump_masked_av;
+@@ -117,7 +117,7 @@ static void (*audit_log_n_untrustedstring_fn)(struct audit_buffer *ab, const cha
+             }
+         }
+     #endif
+-    static void ksu_security_dump_masked_av(struct policydb *policydb, struct context *scontext, struct context *tcontext,
++    static void __maybe_unused ksu_security_dump_masked_av(struct policydb *policydb, struct context *scontext, struct context *tcontext,
+                                             u16 tclass, u32 permissions, const char *reason)
+     {
+         if (legacy_security_dump_masked_av_fn) {
+@@ -126,10 +126,10 @@ static void (*audit_log_n_untrustedstring_fn)(struct audit_buffer *ab, const cha
+     }
+ 
+     static void (*security_dump_masked_av_fn)(struct policydb *policydb, struct context *scontext, struct context *tcontext,
+-                                            u16 tclass, u32 permissions, const char *reason) = ksu_security_dump_masked_av;
++                                            u16 tclass, u32 permissions, const char *reason) = NULL;
      static void (*context_struct_compute_av_fn)(struct policydb *policydb, struct context *scontext,
                                                  struct context *tcontext, u16 tclass, struct av_decision *avd,
 -                                                struct extended_perms *xperms) = ksu_context_struct_compute_av_fn;
@@ -79,7 +121,47 @@ index 5ee0c697..dbc79bd7 100644
  #endif
          inode_doinit_with_dentry_fn(inode, dentry);
  
-@@ -1638,7 +1643,7 @@ static void __nocfi type_attribute_bounds_av(struct policydb *policydb, struct c
+@@ -1130,7 +1135,8 @@ static inline void ksu_lock_sepolicy_legacy(void)
+     read_lock(&selinux_state.ss->policy_rwlock);
+ // 4.14-
+ #else
+-    read_lock(ksu_policy_rwlock_ptr);
++    if (ksu_policy_rwlock_ptr)
++        read_lock(ksu_policy_rwlock_ptr);
+ #endif
+ #endif
+ }
+@@ -1143,7 +1149,8 @@ static inline void ksu_unlock_sepolicy_legacy(void)
+     read_unlock(&selinux_state.ss->policy_rwlock);
+ // 4.14-
+ #else
+-    read_unlock(ksu_policy_rwlock_ptr);
++    if (ksu_policy_rwlock_ptr)
++        read_unlock(ksu_policy_rwlock_ptr);
+ #endif
+ #endif
+ }
+@@ -1499,7 +1506,9 @@ static int context_struct_to_string(struct policydb *p, struct context *context,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0) || defined(KSU_COMPAT_USE_SELINUX_STATE)
+     *scontext_len += mls_compute_context_len(p, context);
+ #else
++    ksu_lock_sepolicy_legacy();
+     *scontext_len += mls_compute_context_len(context);
++    ksu_unlock_sepolicy_legacy();
+ #endif
+ 
+     if (!scontext)
+@@ -1520,7 +1529,9 @@ static int context_struct_to_string(struct policydb *p, struct context *context,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0) || defined(KSU_COMPAT_USE_SELINUX_STATE)
+     mls_sid_to_context(p, context, &scontextp);
+ #else
++    ksu_lock_sepolicy_legacy();
+     mls_sid_to_context(context, &scontextp);
++    ksu_unlock_sepolicy_legacy();
+ #endif
+ 
+     *scontextp = 0;
+@@ -1638,7 +1649,7 @@ static void __nocfi type_attribute_bounds_av(struct policydb *policydb, struct c
      }
  
      if (context_struct_compute_av_fn) {
@@ -89,10 +171,18 @@ index 5ee0c697..dbc79bd7 100644
          ksu_context_struct_compute_av_fallback(policydb, &lo_scontext, tcontextp, tclass, &lo_avd, NULL);
      }
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 8159d66a..d4c7e96c 100644
+index 8159d66a..baf16d80 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
-@@ -372,7 +372,7 @@ static inline int do_ksu_handle_execveat_sucompat(int *fd, const char *filename,
+@@ -369,10 +369,15 @@ static inline int do_ksu_handle_execveat_sucompat(int *fd, const char *filename,
+     return 0;
+ }
+ 
++void ksu_handle_execve_fail(void)
++{
++    clear_thread_flag(TIF_PROC_IN_KSU_EXECVE);
++}
++
  // fd, filename, argv, envp, flags and retval were NOT provided in bprm_committed_creds (KSU_COMPAT_NO_POST_EXECVE_HOOK)!
  int ksu_handle_post_execve_common(int *fd, const char **filename, void *argv, void *envp, int *flags, int *retval)
  {
@@ -214,10 +304,18 @@ index 200b4353..27fb16d9 100644
  
  void track_throne(unsigned int flags)
 diff --git a/kernel/policy/app_profile.c b/kernel/policy/app_profile.c
-index 04e80ef9..87f84a9d 100644
+index 04e80ef9..d9996a61 100644
 --- a/kernel/policy/app_profile.c
 +++ b/kernel/policy/app_profile.c
-@@ -232,9 +232,9 @@ int escape_with_root_profile(void)
+@@ -178,6 +178,7 @@ int escape_with_root_profile(void)
+ 
+     if (test_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT)) {
+         pr_warn("TIF_KSU_DISABLE_ESCAPE_WITH_ROOT found, don't escape!\n");
++        ret = -EPERM;
+         goto out_abort_creds;
+     }
+ 
+@@ -232,9 +233,9 @@ int escape_with_root_profile(void)
      // setup capabilities
      // we need CAP_DAC_READ_SEARCH becuase `/data/adb/ksud` is not accessible for non root process
      // we add it here but don't add it to cap_inhertiable, it would be dropped automaticly after exec!
@@ -230,10 +328,50 @@ index 04e80ef9..87f84a9d 100644
      if (profile->uid != 0) {
          memcpy(&cred->cap_inheritable, &profile->capabilities.effective, sizeof(cred->cap_inheritable));
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index 53da0acb..8dfd2435 100644
+index 53da0acb..cc0a6d97 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
-@@ -200,6 +200,10 @@ void apply_kernelsu_rules()
+@@ -111,7 +111,8 @@ static inline void ksu_lock_sel_mutex_legacy(void)
+     mutex_lock(&fsi->mutex);
+ // 4.14-
+ #else
+-    mutex_lock(ksu_sel_mutex_ptr);
++    if (ksu_sel_mutex_ptr)
++        mutex_lock(ksu_sel_mutex_ptr);
+ #endif
+ }
+ 
+@@ -123,7 +124,8 @@ static inline void ksu_unlock_sel_mutex_legacy(void)
+     mutex_unlock(&fsi->mutex);
+ // 4.14-
+ #else
+-    mutex_unlock(ksu_sel_mutex_ptr);
++    if (ksu_sel_mutex_ptr)
++        mutex_unlock(ksu_sel_mutex_ptr);
+ #endif
+ }
+ 
+@@ -134,7 +136,8 @@ static inline void ksu_lock_sepolicy_legacy(void)
+     write_lock_irq(&selinux_state.ss->policy_rwlock);
+ // 4.14-
+ #else
+-    write_lock_irq(ksu_policy_rwlock_ptr);
++    if (ksu_policy_rwlock_ptr)
++        write_lock_irq(ksu_policy_rwlock_ptr);
+ #endif
+ }
+ 
+@@ -145,7 +148,8 @@ static inline void ksu_unlock_sepolicy_legacy(void)
+     write_unlock_irq(&selinux_state.ss->policy_rwlock);
+ // 4.14-
+ #else
+-    write_unlock_irq(ksu_policy_rwlock_ptr);
++    if (ksu_policy_rwlock_ptr)
++        write_unlock_irq(ksu_policy_rwlock_ptr);
+ #endif
+ }
+ 
+@@ -200,6 +204,10 @@ void apply_kernelsu_rules()
      struct policydb *oldpolicydb, *newpolicydb, *tmpdb;
  
      oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
@@ -244,7 +382,7 @@ index 53da0acb..8dfd2435 100644
      newpolicydb = oldpolicydb + 1;
      db = newpolicydb;
  
-@@ -208,32 +212,36 @@ void apply_kernelsu_rules()
+@@ -208,32 +216,36 @@ void apply_kernelsu_rules()
      ksu_lock_sel_mutex_legacy();
  
  retry:
@@ -298,7 +436,7 @@ index 53da0acb..8dfd2435 100644
              }
          }
      }
-@@ -720,6 +728,10 @@ retry:
+@@ -720,6 +732,10 @@ retry:
      struct policydb *oldpolicydb, *newpolicydb, *tmpdb;
  
      oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
@@ -309,7 +447,7 @@ index 53da0acb..8dfd2435 100644
      newpolicydb = oldpolicydb + 1;
      db = newpolicydb;
  
-@@ -736,7 +748,7 @@ retry:
+@@ -736,7 +752,7 @@ retry:
      if (len < 0) {
          kfree(oldpolicydb);
          ret = len;
@@ -318,7 +456,16 @@ index 53da0acb..8dfd2435 100644
      }
  #endif
  
-@@ -852,12 +864,11 @@ out_unlock:
+@@ -833,7 +849,7 @@ out_unlock:
+         goto retry;
+     }
+ #endif
+-    symbols = ksu_advance_original_symbols(policydb_ptr, policydb_ptr, seqno - 1, seqno);
++    symbols = ksu_advance_original_symbols(policydb_ptr, newpolicydb, seqno - 1, seqno);
+     if (!symbols)
+         pr_warn("failed to carry original symbol metadata, use backup lookups\n");
+ #if defined(KSU_COMPAT_USE_SELINUX_STATE) && !defined(SELINUX_POLICY_INSTEAD_SELINUX_SS)
+@@ -852,12 +868,11 @@ out_unlock:
  
      /* Free buffer */
      kfree(oldpolicydb);
@@ -333,7 +480,7 @@ index 53da0acb..8dfd2435 100644
  
      return ret;
  
-@@ -865,7 +876,7 @@ out_free:
+@@ -865,7 +880,7 @@ out_free:
  out_drop_new_policy:
      ksu_destroy_policydb(newpolicydb);
      kfree(oldpolicydb);
@@ -342,20 +489,33 @@ index 53da0acb..8dfd2435 100644
  #endif
  }
  
+@@ -877,6 +892,9 @@ void __init ksu_selinux_init()
+     ksu_sel_mutex_ptr = (struct mutex *)ksu_resolve_symbol_for_functable_hook("sel_mutex");
+     ksu_policy_rwlock_ptr = (rwlock_t *)ksu_resolve_symbol_for_functable_hook("policy_rwlock");
+     latest_granting_ptr = (u32 *)ksu_resolve_symbol_for_functable_hook("latest_granting");
++    if (!ksu_sel_mutex_ptr || !ksu_policy_rwlock_ptr || !latest_granting_ptr)
++        pr_err("ksu_selinux_init: failed to resolve legacy selinux symbols (sel_mutex=%pK policy_rwlock=%pK latest_granting=%pK)\n",
++               ksu_sel_mutex_ptr, ksu_policy_rwlock_ptr, latest_granting_ptr);
+ #else
+     extern struct mutex sel_mutex;
+     extern rwlock_t policy_rwlock;
 diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
-index e9ef4a78..dfff40cd 100644
+index e9ef4a78..858de401 100644
 --- a/kernel/selinux/sepolicy.c
 +++ b/kernel/selinux/sepolicy.c
-@@ -20,8 +20,6 @@
+@@ -19,11 +19,6 @@
+ #include "ss/symtab.h"
  #include "compat/kernel_compat.h" // Add check Huawei Device
  
- #ifdef CONFIG_KSU_SUSFS
+-#ifdef CONFIG_KSU_SUSFS
 -extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);
 -extern int susfs_add_sus_type(const char *secctx, u32 type_value);
- #endif // #ifdef CONFIG_KSU_SUSFS
- 
+-#endif // #ifdef CONFIG_KSU_SUSFS
+-
  #define KSU_SUPPORT_ADD_TYPE
-@@ -353,9 +351,6 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
+ 
+ //////////////////////////////////////////////////////
+@@ -353,9 +348,6 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
                  return false;
          }
  
@@ -365,7 +525,73 @@ index e9ef4a78..dfff40cd 100644
  
          if (invert) {
              if (perm)
-@@ -780,9 +775,6 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+@@ -670,6 +662,7 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
+ #else // < 5.7.0, has no filename_trans_key, but struct filename_trans
+ 
+     struct filename_trans key;
++    key.stype = src->value;
+     key.ttype = tgt->value;
+     key.tclass = cls->value;
+     key.name = (char *)o;
+@@ -685,15 +678,30 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
+         struct filename_trans *new_key = (struct filename_trans *)kzalloc(sizeof(*new_key), GFP_KERNEL);
+         if (!new_key) {
+             pr_err("add_filename_trans: Failed to alloc new_key\n");
++            kfree(trans);
+             return false;
+         }
+         *new_key = key;
+         new_key->name = kstrdup(key.name, GFP_KERNEL);
++        if (!new_key->name) {
++            pr_err("add_filename_trans: Failed to dup key name\n");
++            kfree(new_key);
++            kfree(trans);
++            return false;
++        }
++        trans->otype = def->value;
++        if (hashtab_insert(db->filename_trans, new_key, trans)) {
++            pr_err("add_filename_trans: Failed to insert into hashtab\n");
++            kfree(new_key->name);
++            kfree(new_key);
++            kfree(trans);
++            return false;
++        }
++    } else {
+         trans->otype = def->value;
+-        hashtab_insert(db->filename_trans, new_key, trans);
+     }
+ 
+-    return ebitmap_set_bit(&db->filename_trans_ttypes, src->value - 1, 1) == 0;
++    return ebitmap_set_bit(&db->filename_trans_ttypes, tgt->value, 1) == 0;
+ #endif
+ }
+ 
+@@ -721,6 +729,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+     u32 value = ++db->p_types.nprim;
+     type = (struct type_datum *)kzalloc(sizeof(struct type_datum), GFP_KERNEL);
+     if (!type) {
++        db->p_types.nprim--;
+         pr_err("add_type: alloc type_datum failed.\n");
+         return false;
+     }
+@@ -731,11 +740,16 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+ 
+     char *key = kstrdup(type_name, GFP_KERNEL);
+     if (!key) {
++        kfree(type);
++        db->p_types.nprim--;
+         pr_err("add_type: alloc key failed.\n");
+         return false;
+     }
+ 
+     if (symtab_insert(&db->p_types, key, type)) {
++        kfree(key);
++        kfree(type);
++        db->p_types.nprim--;
+         pr_err("add_type: insert symtab failed.\n");
+         return false;
+     }
+@@ -780,9 +794,6 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
          ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
      }
  
@@ -375,7 +601,64 @@ index e9ef4a78..dfff40cd 100644
      return true;
  
      // safe? because only huawei do this fucking things
-@@ -891,10 +883,16 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+@@ -847,32 +858,56 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+ 
+     if (!new_type_attr_map_array) {
+         pr_err("add_type: alloc type_attr_map_array failed\n");
++        if (new_type_val_to_struct)
++            flex_array_free(new_type_val_to_struct);
++        if (new_val_to_name_types)
++            flex_array_free(new_val_to_name_types);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+     if (!new_type_val_to_struct) {
+         pr_err("add_type: alloc type_val_to_struct failed\n");
++        flex_array_free(new_type_attr_map_array);
++        if (new_val_to_name_types)
++            flex_array_free(new_val_to_name_types);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+     if (!new_val_to_name_types) {
+         pr_err("add_type: alloc val_to_name failed\n");
++        flex_array_free(new_type_attr_map_array);
++        flex_array_free(new_type_val_to_struct);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+     // preallocate so we don't have to worry about the put ever failing
+     if (flex_array_prealloc(new_type_attr_map_array, 0, db->p_types.nprim, GFP_KERNEL | __GFP_ZERO)) {
+         pr_err("add_type: prealloc type_attr_map_array failed\n");
++        flex_array_free(new_type_attr_map_array);
++        flex_array_free(new_type_val_to_struct);
++        flex_array_free(new_val_to_name_types);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+     if (flex_array_prealloc(new_type_val_to_struct, 0, db->p_types.nprim, GFP_KERNEL | __GFP_ZERO)) {
+         pr_err("add_type: prealloc type_val_to_struct_array failed\n");
++        flex_array_free(new_type_attr_map_array);
++        flex_array_free(new_type_val_to_struct);
++        flex_array_free(new_val_to_name_types);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+     if (flex_array_prealloc(new_val_to_name_types, 0, db->symtab[SYM_TYPES].nprim, GFP_KERNEL | __GFP_ZERO)) {
+         pr_err("add_type: prealloc val_to_name_types failed\n");
++        flex_array_free(new_type_attr_map_array);
++        flex_array_free(new_type_val_to_struct);
++        flex_array_free(new_val_to_name_types);
++        db->p_types.nprim--;
+         return false;
+     }
+ 
+@@ -891,10 +926,17 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
              flex_array_put_ptr(new_type_val_to_struct, j, old_elem, GFP_KERNEL | __GFP_ZERO);
      }
  
@@ -390,6 +673,7 @@ index e9ef4a78..dfff40cd 100644
 +            flex_array_free(new_type_attr_map_array);
 +            flex_array_free(new_type_val_to_struct);
 +            flex_array_free(new_val_to_name_types);
++            db->p_types.nprim--;
 +            return false;
 +        }
      }

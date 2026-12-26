@@ -74,8 +74,18 @@ _fb_emit_u32_be() {
   printf "\\$(printf '%03o' $(( (_fb_v / 16777216) % 256 )))\\$(printf '%03o' $(( (_fb_v / 65536) % 256 )))\\$(printf '%03o' $(( (_fb_v / 256) % 256 )))\\$(printf '%03o' $(( _fb_v % 256 )))"
 }
 
+_fb_is_hex8() {
+  case "$1" in
+    [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+
 _fb_u32_le_to_dec() {
   _fb_h="$1"
+  _fb_is_hex8 "$_fb_h" || abort "FixBoot: invalid/empty LE hex value '$_fb_h'"
   _fb_b0="$(printf '%s' "$_fb_h" | cut -c1-2)"
   _fb_b1="$(printf '%s' "$_fb_h" | cut -c3-4)"
   _fb_b2="$(printf '%s' "$_fb_h" | cut -c5-6)"
@@ -84,7 +94,66 @@ _fb_u32_le_to_dec() {
 }
 
 _fb_u32_be_to_dec() {
+  _fb_is_hex8 "$1" || abort "FixBoot: invalid/empty BE hex value '$1'"
   echo $(( 0x$1 ))
+}
+
+_fb_page_align() {
+  _fb_pa_sz="$1"
+  _fb_pa_pg="$2"
+  echo $(( ((_fb_pa_sz + _fb_pa_pg - 1) / _fb_pa_pg) * _fb_pa_pg ))
+}
+
+_fb_range_is_zero() {
+  _fb_z_dev="$1"
+  _fb_z_off="$2"
+  _fb_z_len="$3"
+  _fb_z_blk=$(( _fb_z_off / 4096 ))
+  _fb_z_boff=$(( _fb_z_off % 4096 ))
+  _fb_z_cnt=$(( (_fb_z_boff + _fb_z_len + 4095) / 4096 ))
+  _fb_z_nz="$(dd if="$_fb_z_dev" bs=4096 skip="$_fb_z_blk" count="$_fb_z_cnt" 2>/dev/null | \
+    dd bs=1 skip="$_fb_z_boff" count="$_fb_z_len" 2>/dev/null | \
+    tr -d '\000' | wc -c | tr -d ' \n\r\t')"
+  [ "${_fb_z_nz:-1}" -eq 0 ]
+}
+
+_fb_get_part_size() {
+  _fb_ps_dev="$1"
+  _fb_ps=""
+  if [ -f "$_fb_ps_dev" ]; then
+    _fb_ps="$(wc -c < "$_fb_ps_dev" | tr -d ' \n\r\t')"
+  elif command -v blockdev >/dev/null 2>&1; then
+    _fb_ps="$(blockdev --getsize64 "$_fb_ps_dev" 2>/dev/null || true)"
+  fi
+  if [ -z "$_fb_ps" ]; then
+    _fb_real="$(readlink -f "$_fb_ps_dev" 2>/dev/null || echo "$_fb_ps_dev")"
+    _fb_base="$(basename "$_fb_real")"
+    if [ -r "/sys/class/block/$_fb_base/size" ]; then
+      _fb_secs="$(tr -d ' \n\r\t' < "/sys/class/block/$_fb_base/size")"
+      _fb_ps=$(( _fb_secs * 512 ))
+    fi
+  fi
+  echo "$_fb_ps"
+}
+
+a20s_precheck_boot() {
+  _fb_dev="$1"
+  _fb_work="$2"
+  _fb_part_expected=67108864
+  _fb_android_magic="414e44524f494421"
+
+  _fb_part_size="$(_fb_get_part_size "$_fb_dev")"
+  [ -n "$_fb_part_size" ] || abort "FixBoot: failed to determine size of $_fb_dev"
+  [ "$_fb_part_size" -eq "$_fb_part_expected" ] || \
+    abort "FixBoot: unexpected boot partition size $_fb_part_size (expected $_fb_part_expected)"
+
+  dd if="$_fb_dev" of="$_fb_work/pre_hdr.bin" bs=4096 count=1 2>/dev/null || \
+    abort "FixBoot: failed reading current boot header"
+  _fb_magic="$(_fb_read_hex_file "$_fb_work/pre_hdr.bin" 0 8)"
+  [ "$_fb_magic" = "$_fb_android_magic" ] || abort "FixBoot: not a valid Android boot image"
+  _fb_hdr_ver="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/pre_hdr.bin" 40 4)")"
+  [ "$_fb_hdr_ver" -eq 1 ] || abort "FixBoot: unexpected boot header version $_fb_hdr_ver"
+  rm -f "$_fb_work/pre_hdr.bin"
 }
 
 _fb_write_4k_block() {
@@ -149,31 +218,34 @@ a20s_fix_boot_image() {
   _fb_avb_magic="41564266"
   _fb_sv2_magic="5369676e65725665723032"
 
-  _fb_part_size=""
-  if [ -f "$_fb_dev" ]; then
-    _fb_part_size="$(wc -c < "$_fb_dev" | tr -d ' \n\r\t')"
-  elif command -v blockdev >/dev/null 2>&1; then
-    _fb_part_size="$(blockdev --getsize64 "$_fb_dev" 2>/dev/null || true)"
-  fi
-  if [ -z "$_fb_part_size" ]; then
-    _fb_real="$(readlink -f "$_fb_dev" 2>/dev/null || echo "$_fb_dev")"
-    _fb_base="$(basename "$_fb_real")"
-    if [ -r "/sys/class/block/$_fb_base/size" ]; then
-      _fb_secs="$(tr -d ' \n\r\t' < "/sys/class/block/$_fb_base/size")"
-      _fb_part_size=$(( _fb_secs * 512 ))
-    fi
-  fi
+  _fb_part_size="$(_fb_get_part_size "$_fb_dev")"
   [ -n "$_fb_part_size" ] || abort "FixBoot: failed to determine size of $_fb_dev"
   [ "$_fb_part_size" -eq "$_fb_part_expected" ] || \
     abort "FixBoot: unexpected boot partition size $_fb_part_size (expected $_fb_part_expected)"
 
-  # Validate boot header magic and header_version == 1
+  # Validate boot header magic, header_version == 1, and compute actual image size
   dd if="$_fb_dev" of="$_fb_work/hdr.bin" bs=4096 count=1 2>/dev/null || \
     abort "FixBoot: failed reading boot header"
   _fb_magic="$(_fb_read_hex_file "$_fb_work/hdr.bin" 0 8)"
   [ "$_fb_magic" = "$_fb_android_magic" ] || abort "FixBoot: not a valid Android boot image"
   _fb_hdr_ver="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 40 4)")"
   [ "$_fb_hdr_ver" -eq 1 ] || abort "FixBoot: unexpected boot header version $_fb_hdr_ver"
+
+  _fb_k_sz="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 8 4)")"
+  _fb_r_sz="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 16 4)")"
+  _fb_s_sz="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 24 4)")"
+  _fb_pg_sz="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 36 4)")"
+  _fb_dtbo_sz="$(_fb_u32_le_to_dec "$(_fb_read_hex_file "$_fb_work/hdr.bin" 1632 4)")"
+  [ "$_fb_pg_sz" -ge 2048 ] && [ "$_fb_pg_sz" -le 16384 ] || \
+    abort "FixBoot: invalid boot page_size $_fb_pg_sz"
+  _fb_actual_sz=$(( _fb_pg_sz + \
+    $(_fb_page_align "$_fb_k_sz" "$_fb_pg_sz") + \
+    $(_fb_page_align "$_fb_r_sz" "$_fb_pg_sz") + \
+    $(_fb_page_align "$_fb_s_sz" "$_fb_pg_sz") + \
+    $(_fb_page_align "$_fb_dtbo_sz" "$_fb_pg_sz") ))
+  if [ -n "${_AK3_BOOT_NEW_SZ:-}" ] && [ "$_AK3_BOOT_NEW_SZ" -gt "$_fb_actual_sz" ]; then
+    _fb_actual_sz="$_AK3_BOOT_NEW_SZ"
+  fi
 
   # Read last 4096-byte block of the 64 MiB boot partition
   _fb_last_blk=$(( _fb_part_size / 4096 - 1 ))
@@ -220,7 +292,7 @@ a20s_fix_boot_image() {
 
     _fb_chk_off=$(( _fb_orig_sz - _fb_sv2_size ))
     _fb_cur_sv2="$(_fb_read_hex_part "$_fb_dev" "$_fb_chk_off" 11)"
-    if [ "$_fb_cur_sv2" = "$_fb_sv2_magic" ]; then
+    if [ "$_fb_orig_sz" -ge "$(( _fb_actual_sz + _fb_sv2_size ))" ] && [ "$_fb_cur_sv2" = "$_fb_sv2_magic" ]; then
       ui_print "- SignerVer02 already present; no extra write needed."
       rm -f "$_fb_work/hdr.bin" "$_fb_work/tail.bin" "$_fb_work/tail_new.bin" \
         "$_fb_work/sv2.bin" "$_fb_work/blk.bin" "$_fb_work/blk_new.bin"
@@ -228,24 +300,42 @@ a20s_fix_boot_image() {
     fi
 
     _fb_space=$(( _fb_max_orig - _fb_orig_sz ))
-    [ "$_fb_space" -ge "$_fb_sv2_size" ] || \
-      abort "FixBoot: not enough space between boot image & AVB footer"
+    if [ "$_fb_orig_sz" -ge "$_fb_actual_sz" ] && \
+       [ "$_fb_space" -ge "$_fb_sv2_size" ] && \
+       _fb_range_is_zero "$_fb_dev" "$_fb_orig_sz" "$_fb_sv2_size"; then
+      ui_print "  [*] Adding SignerVer02 magic & updating AVB footer..."
+      _fb_patch_range_aligned "$_fb_dev" "$_fb_orig_sz" "$_fb_work/sv2.bin" "$_fb_sv2_size" "$_fb_work"
 
-    ui_print "  [*] Adding SignerVer02 magic & updating AVB footer..."
-    _fb_patch_range_aligned "$_fb_dev" "$_fb_orig_sz" "$_fb_work/sv2.bin" "$_fb_sv2_size" "$_fb_work"
+      # Re-read last block in case SignerVer02 patch overlapped the final 4 KiB block
+      dd if="$_fb_dev" of="$_fb_work/tail.bin" bs=4096 skip="$_fb_last_blk" count=1 2>/dev/null || \
+        abort "FixBoot: failed re-reading boot partition tail"
 
-    # Re-read last block in case SignerVer02 patch overlapped the final 4 KiB block
-    dd if="$_fb_dev" of="$_fb_work/tail.bin" bs=4096 skip="$_fb_last_blk" count=1 2>/dev/null || \
-      abort "FixBoot: failed re-reading boot partition tail"
-
-    _fb_orig_new=$(( _fb_orig_sz + _fb_sv2_size ))
-    {
-      dd if="$_fb_work/tail.bin" bs=1 count=4044 2>/dev/null
-      _fb_emit_u32_be 0
-      _fb_emit_u32_be "$_fb_orig_new"
-      dd if="$_fb_work/tail.bin" bs=1 skip=4052 count=44 2>/dev/null
-    } > "$_fb_work/tail_new.bin"
-    _fb_write_4k_block "$_fb_dev" "$_fb_last_blk" "$_fb_work/tail_new.bin"
+      _fb_orig_new=$(( _fb_orig_sz + _fb_sv2_size ))
+      {
+        dd if="$_fb_work/tail.bin" bs=1 count=4044 2>/dev/null
+        _fb_emit_u32_be 0
+        _fb_emit_u32_be "$_fb_orig_new"
+        dd if="$_fb_work/tail.bin" bs=1 skip=4052 count=44 2>/dev/null
+      } > "$_fb_work/tail_new.bin"
+      _fb_write_4k_block "$_fb_dev" "$_fb_last_blk" "$_fb_work/tail_new.bin"
+    else
+      # Stale/smaller AVB footer or non-zero target slot: place SignerVer02 safely at partition tail
+      ui_print "  [*] Relocating SignerVer02 to partition tail (avoids overwriting new image)..."
+      [ "$_fb_actual_sz" -le "$(( _fb_max_orig - _fb_sv2_size ))" ] || \
+        abort "FixBoot: new boot image ($_fb_actual_sz bytes) leaves no space for SignerVer02"
+      _fb_nz="$(dd if="$_fb_work/tail.bin" bs=1 skip=3520 count=512 2>/dev/null | tr -d '\000' | wc -c | tr -d ' \n\r\t')"
+      [ "${_fb_nz:-1}" -eq 0 ] || abort "FixBoot: partition tail slot is not zero-padded"
+      _fb_orig_new="$_fb_max_orig"
+      {
+        dd if="$_fb_work/tail.bin" bs=1 count=3520 2>/dev/null
+        cat "$_fb_work/sv2.bin"
+        dd if="$_fb_work/tail.bin" bs=1 skip=4032 count=12 2>/dev/null
+        _fb_emit_u32_be 0
+        _fb_emit_u32_be "$_fb_orig_new"
+        dd if="$_fb_work/tail.bin" bs=1 skip=4052 count=44 2>/dev/null
+      } > "$_fb_work/tail_new.bin"
+      _fb_write_4k_block "$_fb_dev" "$_fb_last_blk" "$_fb_work/tail_new.bin"
+    fi
   fi
 
   # Post-write verification
@@ -270,55 +360,107 @@ a20s_install_boot_helpers() {
     ui_print "- Skipping A20s boot helpers (/data/adb not writable in recovery)."
     return 0
   fi
-  mkdir -p /data/adb/service.d
+  mkdir -p /data/adb/post-fs-data.d /data/adb/service.d
+  cat << 'EOF' > /data/adb/post-fs-data.d/15-cnss-sepolicy.sh
+#!/system/bin/sh
+# Stock A20s vendor_sepolicy.cil omits wifi_vendor_wpa_socket rules for wcnss_service.
+# Without them, cnss-daemon fails bind(/data/vendor/wifi/sockets/cnss_user_server),
+# clobbers errno to 0 while storing a closed fd that liblog reuses for /dev/pmsg0,
+# and spins poll() at ~42% CPU with millions of SELinux AVC denials.
+KSUD=""
+if [ -x /data/adb/ksud ]; then
+  KSUD=/data/adb/ksud
+elif command -v ksud >/dev/null 2>&1; then
+  KSUD="$(command -v ksud)"
+fi
+[ -n "$KSUD" ] || exit 0
+"$KSUD" sepolicy patch "allow wcnss_service wifi_vendor_wpa_socket dir { search write add_name remove_name getattr open read }" >/dev/null 2>&1 || true
+"$KSUD" sepolicy patch "allow wcnss_service wifi_vendor_wpa_socket sock_file { create unlink getattr setattr read write }" >/dev/null 2>&1 || true
+EOF
+  chmod 0755 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh
+  chown 0:0 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh 2>/dev/null || true
+  chcon u:object_r:adb_data_file:s0 /data/adb/post-fs-data.d/15-cnss-sepolicy.sh 2>/dev/null || true
   cat << 'EOF' > /data/adb/service.d/10-keymaster-hmac.sh
 #!/system/bin/sh
 # Only needed when FBE encryption is disabled (ro.crypto.state != encrypted);
 # otherwise vold performs Keymaster 4.0 HMAC key agreement during boot.
 [ "$(getprop ro.crypto.state)" = "encrypted" ] && exit 0
+_km_ready=0
 i=0
 while [ $i -lt 30 ]; do
-  pidof android.hardware.keymaster@4.0-service-qti >/dev/null 2>&1 && break
+  if pidof android.hardware.keymaster@4.0-service-qti >/dev/null 2>&1; then
+    _km_ready=1
+    break
+  fi
+  if ps -A 2>/dev/null | grep -q 'keymaster@'; then
+    _km_ready=1
+    break
+  fi
   sleep 1
   i=$((i + 1))
 done
+[ "$_km_ready" -eq 1 ] || exit 0
 if [ -x /system/bin/wait_for_keymaster ]; then
-  /system/bin/wait_for_keymaster >/dev/null 2>&1
-  stop vendor.fps_hal
-  stop vendor.faces_hal
-  sleep 1
-  start vendor.fps_hal
-  start vendor.faces_hal
+  if /system/bin/wait_for_keymaster >/dev/null 2>&1; then
+    if [ -n "$(getprop init.svc.vendor.fps_hal)" ]; then
+      stop vendor.fps_hal
+      sleep 1
+      start vendor.fps_hal
+    fi
+    if [ -n "$(getprop init.svc.vendor.faces_hal)" ]; then
+      stop vendor.faces_hal
+      sleep 1
+      start vendor.faces_hal
+    fi
+  fi
 fi
 EOF
   chmod 0755 /data/adb/service.d/10-keymaster-hmac.sh
+  chown 0:0 /data/adb/service.d/10-keymaster-hmac.sh 2>/dev/null || true
+  chcon u:object_r:adb_data_file:s0 /data/adb/service.d/10-keymaster-hmac.sh 2>/dev/null || true
   cat << 'EOF' > /data/adb/service.d/99-a20s-tune.sh
 #!/system/bin/sh
 # Universal A20s runtime tuning (BBR + FQ, noop I/O, ZRAM-friendly VM)
-[ "$(getprop sys.boot_completed)" = "1" ] || sleep 15
-if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-  sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
-  sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
-fi
+i=0
+while [ "$(getprop sys.boot_completed)" != "1" ] && [ $i -lt 90 ]; do
+  sleep 1
+  i=$((i + 1))
+done
+sleep 3
+_avail_cc=""
+[ -r /proc/sys/net/ipv4/tcp_available_congestion_control ] && \
+  _avail_cc=" $(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null) "
+case "$_avail_cc" in
+  *" bbr "*)
+    [ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null
+    [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
+    ;;
+esac
 if [ -w /sys/block/mmcblk0/queue/scheduler ]; then
   echo noop > /sys/block/mmcblk0/queue/scheduler 2>/dev/null
 fi
 if [ -w /sys/block/mmcblk0/queue/read_ahead_kb ]; then
   echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null
 fi
-sysctl -w vm.swappiness=100 >/dev/null 2>&1
-sysctl -w vm.vfs_cache_pressure=80 >/dev/null 2>&1
-sysctl -w vm.page-cluster=0 >/dev/null 2>&1
+[ -w /proc/sys/vm/swappiness ] && echo 100 > /proc/sys/vm/swappiness 2>/dev/null
+[ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
+[ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
 EOF
   chmod 0755 /data/adb/service.d/99-a20s-tune.sh
-  ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + tuning)."
+  chown 0:0 /data/adb/service.d/99-a20s-tune.sh 2>/dev/null || true
+  chcon u:object_r:adb_data_file:s0 /data/adb/service.d/99-a20s-tune.sh 2>/dev/null || true
+  ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + CNSS sepolicy + tuning)."
 }
 
 # boot install
 # Use split_boot & flash_boot to skip ramdisk unpack/repack for SAR / non-ramdisk boot image
 ui_print "- Target boot partition: $BLOCK";
+a20s_precheck_boot "$BLOCK" "$AKHOME";
 split_boot;
 flash_boot;
+
+_AK3_BOOT_NEW_SZ=""
+[ -f "$AKHOME/boot-new.img" ] && _AK3_BOOT_NEW_SZ="$(wc -c < "$AKHOME/boot-new.img" | tr -d ' \n\r\t')"
 
 # Free AK3 temp files before running in-place SignerVer02 / AVB footer fix
 rm -rf "$AKHOME/boot.img" "$AKHOME/boot-new.img" "$AKHOME/split_img" "$AKHOME/Image.gz-dtb";

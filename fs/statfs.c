@@ -108,6 +108,8 @@ int vfs_statfs(struct path *path, struct kstatfs *buf)
 
 		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
 			error = susfs_statfs_by_dentry(path->dentry, buf, &is_fuse);
+			if (!error && !buf->f_flags)
+				buf->f_flags = calculate_f_flags(path->mnt);
 			return error;
 		}
 	}
@@ -135,7 +137,7 @@ int vfs_statfs(struct path *path, struct kstatfs *buf)
 #endif
 
 	error = statfs_by_dentry(path->dentry, buf);
-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 bypass_orig_flow:
 #endif
 	if (!error)

@@ -22,8 +22,42 @@
 #include <asm/uaccess.h>
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+#include <linux/dcache.h>
 #include <linux/susfs_def.h>
 extern bool susfs_is_inode_sus_path(struct inode *inode);
+
+static inline bool susfs_is_dirent_sus_path(struct dentry *dir,
+					    struct super_block *sb,
+					    const char *name, int namlen,
+					    u64 ino)
+{
+	struct dentry *dentry;
+	struct inode *inode;
+	bool is_sus = false;
+
+	if ((namlen == 1 && name[0] == '.') ||
+	    (namlen == 2 && name[0] == '.' && name[1] == '.'))
+		return false;
+
+	if (dir) {
+		struct qstr qname = QSTR_INIT(name, namlen);
+
+		dentry = d_hash_and_lookup(dir, &qname);
+		if (!IS_ERR_OR_NULL(dentry)) {
+			inode = d_inode(dentry);
+			is_sus = inode && susfs_is_inode_sus_path(inode);
+			dput(dentry);
+			return is_sus;
+		}
+	}
+
+	inode = ilookup(sb, ino);
+	if (inode) {
+		is_sus = susfs_is_inode_sus_path(inode);
+		iput(inode);
+	}
+	return is_sus;
+}
 #endif
 
 int iterate_dir(struct file *file, struct dir_context *ctx)
@@ -126,6 +160,7 @@ struct readdir_callback {
 	int result;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
+	struct dentry *dir_dentry;
 #endif
 };
 
@@ -140,17 +175,9 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
 	if (buf->result)
 		return -EINVAL;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (susfs_is_current_proc_umounted_app()) {
-		struct inode *inode = ilookup(buf->sb, ino);
-		if (!inode)
-			goto orig_flow;
-		if (susfs_is_inode_sus_path(inode)) {
-			iput(inode);
-			return 0;
-		}
-		iput(inode);
-	}
-orig_flow:
+	if (susfs_is_current_proc_umounted_app() &&
+	    susfs_is_dirent_sus_path(buf->dir_dentry, buf->sb, name, namlen, ino))
+		return 0;
 #endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
@@ -190,6 +217,7 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	buf.sb = f.file->f_inode->i_sb;
+	buf.dir_dentry = f.file->f_path.dentry;
 #endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (buf.result)
@@ -220,6 +248,7 @@ struct getdents_callback {
 	int error;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
+	struct dentry *dir_dentry;
 #endif
 };
 
@@ -237,16 +266,9 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	if (unlikely(buf->error))
 		return buf->error;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (susfs_is_current_proc_umounted_app()) {
-		struct inode *inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
+	if (susfs_is_current_proc_umounted_app() &&
+	    susfs_is_dirent_sus_path(buf->dir_dentry, buf->sb, name, namlen, ino))
+		return 0;
 #endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
@@ -305,6 +327,7 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	buf.sb = f.file->f_inode->i_sb;
+	buf.dir_dentry = f.file->f_path.dentry;
 #endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
@@ -328,6 +351,7 @@ struct getdents_callback64 {
 	int error;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
+	struct dentry *dir_dentry;
 #endif
 };
 
@@ -344,16 +368,9 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
 	if (unlikely(buf->error))
 		return buf->error;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (susfs_is_current_proc_umounted_app()) {
-		struct inode *inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
+	if (susfs_is_current_proc_umounted_app() &&
+	    susfs_is_dirent_sus_path(buf->dir_dentry, buf->sb, name, namlen, ino))
+		return 0;
 #endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
@@ -409,6 +426,7 @@ SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	buf.sb = f.file->f_inode->i_sb;
+	buf.dir_dentry = f.file->f_path.dentry;
 #endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)

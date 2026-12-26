@@ -22,6 +22,7 @@
 #include <linux/list.h>
 #include <linux/slab.h>
 #include <linux/clk.h>
+#include <linux/jiffies.h>
 
 static void __iomem *msm_wcnss_base;
 static LIST_HEAD(power_on_lock_list);
@@ -139,6 +140,9 @@ int wcnss_get_iris_name(char *iris_name)
 {
 	struct wcnss_wlan_config *cfg = NULL;
 	u32  iris_id;
+
+	if (!iris_name)
+		return 1;
 
 	cfg = wcnss_get_wlan_config();
 
@@ -312,14 +316,23 @@ wcnss_parse_voltage_regulator(struct wcnss_wlan_config *wlan_config,
 
 void  wcnss_iris_reset(u32 reg, void __iomem *pmu_conf_reg)
 {
+	unsigned long timeout;
+
 	/* Reset IRIS */
 	reg |= WCNSS_PMU_CFG_IRIS_RESET;
 	writel_relaxed(reg, pmu_conf_reg);
 
 	/* Wait for PMU_CFG.iris_reg_reset_sts */
+	timeout = jiffies + msecs_to_jiffies(50);
 	while (readl_relaxed(pmu_conf_reg) &
-			WCNSS_PMU_CFG_IRIS_RESET_STS)
+			WCNSS_PMU_CFG_IRIS_RESET_STS) {
+		if (time_after(jiffies, timeout)) {
+			wcnss_log(ERR, "%s: timeout waiting for IRIS reset\n",
+				  __func__);
+			break;
+		}
 		cpu_relax();
+	}
 
 	/* Reset iris reset bit */
 	reg &= ~WCNSS_PMU_CFG_IRIS_RESET;
@@ -370,6 +383,7 @@ configure_iris_xo(struct device *dev,
 		msm_wcnss_base = cfg->msm_wcnss_base;
 		if (!msm_wcnss_base) {
 			wcnss_log(ERR, "ioremap wcnss physical failed\n");
+			rc = -ENOMEM;
 			goto fail;
 		}
 
@@ -415,9 +429,21 @@ configure_iris_xo(struct device *dev,
 				writel_relaxed(reg, pmu_conf_reg);
 
 				/* Wait for PMU_CFG.iris_reg_read_sts */
-				while (readl_relaxed(pmu_conf_reg) &
-						WCNSS_PMU_CFG_IRIS_XO_READ_STS)
-					cpu_relax();
+				{
+					unsigned long timeout =
+						jiffies + msecs_to_jiffies(50);
+
+					while (readl_relaxed(pmu_conf_reg) &
+						WCNSS_PMU_CFG_IRIS_XO_READ_STS) {
+						if (time_after(jiffies, timeout)) {
+							wcnss_log(ERR,
+								"%s: timeout waiting for IRIS read\n",
+								__func__);
+							break;
+						}
+						cpu_relax();
+					}
+				}
 
 				iris_reg = readl_relaxed(iris_read_reg);
 				wcnss_log(INFO, "IRIS Reg: %08x\n", iris_reg);
@@ -477,9 +503,22 @@ xo_configure:
 		writel_relaxed(reg, pmu_conf_reg);
 
 		/* Wait for XO configuration to finish */
-		while (readl_relaxed(pmu_conf_reg) &
-						WCNSS_PMU_CFG_IRIS_XO_CFG_STS)
-			cpu_relax();
+		{
+			unsigned long timeout = jiffies + msecs_to_jiffies(50);
+
+			while (readl_relaxed(pmu_conf_reg) &
+					WCNSS_PMU_CFG_IRIS_XO_CFG_STS) {
+				if (time_after(jiffies, timeout)) {
+					wcnss_log(ERR,
+						"%s: timeout waiting for IRIS XO cfg\n",
+						__func__);
+					clk_disable_unprepare(clk);
+					rc = -ETIMEDOUT;
+					goto fail;
+				}
+				cpu_relax();
+			}
+		}
 
 		/* Stop IRIS XO configuration */
 		reg &= ~(WCNSS_PMU_CFG_GC_BUS_MUX_SEL_TOP |
@@ -492,6 +531,8 @@ xo_configure:
 			clk_rf = clk_get(dev, "rf_clk");
 			if (IS_ERR(clk_rf)) {
 				wcnss_log(ERR, "Couldn't get rf_clk\n");
+				rc = PTR_ERR(clk_rf);
+				clk_rf = NULL;
 				goto fail;
 			}
 
@@ -509,6 +550,8 @@ xo_configure:
 		clk_rf = clk_get(dev, "rf_clk");
 		if (IS_ERR(clk_rf)) {
 			wcnss_log(ERR, "Couldn't get rf_clk\n");
+			rc = PTR_ERR(clk_rf);
+			clk_rf = NULL;
 			goto fail;
 		}
 		clk_disable_unprepare(clk_rf);
@@ -520,7 +563,7 @@ xo_configure:
 fail:
 	clk_put(clk);
 
-	if (clk_rf)
+	if (!IS_ERR_OR_NULL(clk_rf))
 		clk_put(clk_rf);
 
 	return rc;
@@ -553,29 +596,31 @@ static void wcnss_vregs_off(struct vregs_info regulators[], uint size,
 					"regulator set load(%s) failed (%d)\n",
 				       regulators[i].name, rc);
 			}
+			regulators[i].state &= ~VREG_OPTIMUM_MODE_MASK;
 		}
 
 		/* Set voltage to lowest level */
 		if (regulators[i].state & VREG_SET_VOLTAGE_MASK) {
+			int max_uv = voltage_level[i].max_voltage;
+
 			if (cfg->is_pronto_vadc) {
 				if (cfg->vbatt < WCNSS_VBATT_THRESHOLD &&
 				    !memcmp(regulators[i].name,
 					    VDD_PA, sizeof(VDD_PA))) {
-					voltage_level[i].max_voltage =
-						WCNSS_VBATT_LOW;
+					max_uv = WCNSS_VBATT_LOW;
 				}
 			}
 
 			rc = regulator_set_voltage(regulators[i].regulator,
 						   voltage_level[i].
 						   low_power_min,
-						   voltage_level[i].
-						   max_voltage);
+						   max_uv);
 
 			if (rc)
 				wcnss_log(ERR,
 				"regulator_set_voltage(%s) failed (%d)\n",
 				regulators[i].name, rc);
+			regulators[i].state &= ~VREG_SET_VOLTAGE_MASK;
 		}
 
 		/* Disable regulator */
@@ -584,6 +629,7 @@ static void wcnss_vregs_off(struct vregs_info regulators[], uint size,
 			if (rc < 0)
 				wcnss_log(ERR, "vreg %s disable failed (%d)\n",
 				       regulators[i].name, rc);
+			regulators[i].state &= ~VREG_ENABLE_MASK;
 		}
 	}
 
@@ -612,21 +658,20 @@ static int wcnss_vregs_on(struct device *dev,
 		/* Set voltage to nominal. Exclude swtiches e.g. LVS */
 		if ((voltage_level[i].nominal_min ||
 		     voltage_level[i].max_voltage) && (reg_cnt > 0)) {
+			int min_uv = voltage_level[i].nominal_min;
+			int max_uv = voltage_level[i].max_voltage;
+
 			if (cfg->is_pronto_vadc) {
 				if (cfg->vbatt < WCNSS_VBATT_THRESHOLD &&
 				    !memcmp(regulators[i].name,
 				    VDD_PA, sizeof(VDD_PA))) {
-					voltage_level[i].nominal_min =
-						WCNSS_VBATT_INITIAL;
-					voltage_level[i].max_voltage =
-						WCNSS_VBATT_LOW;
+					min_uv = WCNSS_VBATT_INITIAL;
+					max_uv = WCNSS_VBATT_LOW;
 				}
 			}
 
 			rc = regulator_set_voltage(regulators[i].regulator,
-						   voltage_level[i].nominal_min,
-						   voltage_level[i].
-						   max_voltage);
+						   min_uv, max_uv);
 
 			if (rc) {
 				wcnss_log(ERR,
@@ -737,7 +782,7 @@ int wcnss_wlan_power(struct device *dev,
 	enum wcnss_hw_type hw_type = wcnss_hardware_type();
 
 	down(&wcnss_power_on_lock);
-	if (on) {
+	if (on && !is_power_on) {
 		/* RIVA regulator settings */
 		rc = wcnss_core_vregs_on(dev, hw_type,
 					 cfg);
@@ -818,6 +863,9 @@ int wcnss_free_power_on_lock(char *driver_name)
 	int ret = -1;
 	struct host_driver *node;
 
+	if (!driver_name)
+		return -EINVAL;
+
 	mutex_lock(&list_lock);
 	list_for_each_entry(node, &power_on_lock_list, list) {
 		if (!strcmp(node->name, driver_name)) {
@@ -828,7 +876,7 @@ int wcnss_free_power_on_lock(char *driver_name)
 		}
 	}
 	/* unlock when the last host driver frees the lock */
-	if (list_empty(&power_on_lock_list))
+	if (ret == 0 && list_empty(&power_on_lock_list))
 		up(&wcnss_power_on_lock);
 	mutex_unlock(&list_lock);
 

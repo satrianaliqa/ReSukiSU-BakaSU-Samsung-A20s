@@ -668,7 +668,40 @@ static int s_show(struct seq_file *m, void *p)
 			susfs_starts_with(iter->name, "handle_sepolicy") ||
 			susfs_starts_with(iter->name, "getenforce") ||
 			susfs_starts_with(iter->name, "setenforce") ||
-			susfs_starts_with(iter->name, "is_zygote"))
+			susfs_starts_with(iter->name, "is_zygote") ||
+			susfs_starts_with(iter->name, "setup_ksu_cred") ||
+			susfs_starts_with(iter->name, "is_task_ksu_domain") ||
+			susfs_starts_with(iter->name, "anon_ksu_") ||
+			susfs_starts_with(iter->name, "escape_with_root_profile") ||
+			susfs_starts_with(iter->name, "backup_policydb") ||
+			susfs_starts_with(iter->name, "backup_sidtab") ||
+			susfs_starts_with(iter->name, "allow_shell") ||
+			susfs_starts_with(iter->name, "cache_sid") ||
+			susfs_starts_with(iter->name, "disable_seccomp") ||
+			susfs_starts_with(iter->name, "nuke_ext4_sysfs") ||
+			susfs_starts_with(iter->name, "on_module_mounted") ||
+			susfs_starts_with(iter->name, "on_boot_completed") ||
+			susfs_starts_with(iter->name, "is_init") ||
+			susfs_starts_with(iter->name, "is_adbd") ||
+			susfs_starts_with(iter->name, "is_zygote_next") ||
+			susfs_starts_with(iter->name, "search_manager") ||
+			susfs_starts_with(iter->name, "do_track_throne") ||
+			susfs_starts_with(iter->name, "volumedown_pressed_count") ||
+			susfs_starts_with(iter->name, "volumeup_pressed_count") ||
+			susfs_starts_with(iter->name, "my_write_context") ||
+			susfs_starts_with(iter->name, "my_write_access") ||
+			susfs_starts_with(iter->name, "my_sel_open_handle_status") ||
+			susfs_starts_with(iter->name, "selinux_hide_") ||
+			susfs_starts_with(iter->name, "selinux_setprocattr_hook_ptr") ||
+			susfs_starts_with(iter->name, "selinux_setxattr_hook_ptr") ||
+			susfs_starts_with(iter->name, "read_proxy") ||
+			susfs_starts_with(iter->name, "read_iter_proxy") ||
+			susfs_starts_with(iter->name, "only_manager") ||
+			susfs_starts_with(iter->name, "only_root") ||
+			susfs_starts_with(iter->name, "allowed_for_su") ||
+			susfs_starts_with(iter->name, "manager_or_root") ||
+			susfs_starts_with(iter->name, "always_allow") ||
+			susfs_starts_with(iter->name, "require_load_policy_perm"))
 		{
 			return 0;
 		}

@@ -89,7 +89,35 @@ static struct nf_hook_ops nfho_ipv6_li_conntrack;
 
 static struct workqueue_struct *eWq; // default = 0
 
-wait_queue_head_t ncm_wq;
+DECLARE_WAIT_QUEUE_HEAD(ncm_wq);
+
+static inline void ncm_add_bytes(u64 *dst, int delta)
+{
+	if (delta <= 0)
+		return;
+	if (ULLONG_MAX - *dst < (u64)delta)
+		*dst = ULLONG_MAX;
+	else
+		*dst += (u64)delta;
+}
+
+static inline const struct udphdr *ncm_get_udphdr(const struct sk_buff *skb,
+						  struct udphdr *buf)
+{
+	if (!skb_transport_header_was_set(skb))
+		return NULL;
+	return skb_header_pointer(skb, skb_transport_offset(skb),
+				  sizeof(*buf), buf);
+}
+
+static inline const struct tcphdr *ncm_get_tcphdr(const struct sk_buff *skb,
+						  struct tcphdr *buf)
+{
+	if (!skb_transport_header_was_set(skb))
+		return NULL;
+	return skb_header_pointer(skb, skb_transport_offset(skb),
+				  sizeof(*buf), buf);
+}
 
 static atomic_t isNCMEnabled = ATOMIC_INIT(0);
 
@@ -262,8 +290,6 @@ EXPORT_SYMBOL(get_intermediate_timeout);
 static unsigned int hook_func_ipv4_out_conntrack(void *priv, struct sk_buff *skb, const struct nf_hook_state *state) {
 
 	struct iphdr *ip_header = NULL;
-	struct tcphdr *tcp_header = NULL;
-	struct udphdr *udp_header = NULL;
 	struct nf_conn *ct = NULL;
 	enum ip_conntrack_info ctinfo;
 	struct nf_conntrack_tuple *tuple = NULL;
@@ -313,28 +339,24 @@ static unsigned int hook_func_ipv4_out_conntrack(void *priv, struct sk_buff *skb
 				}
 				ip_header = (struct iphdr *)skb_network_header(skb);
 				if ( (ip_header) && (ip_header->protocol == IPPROTO_UDP) ) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_sent + udp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + udp_payload_size;
-						if ( (ntohs(udp_header->dest) ==  DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_sent, udp_payload_size);
+						if ( (ntohs(uh->dest) == DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
 							ct->knox_puid = skb->sk->knox_dns_uid;
 							ct->knox_ppid = skb->sk->knox_dns_pid;
 							memcpy(ct->parent_process_name,skb->sk->dns_process_name,sizeof(ct->parent_process_name)-1);
 						}
 					}
 				} else if ( (ip_header) && (ip_header->protocol == IPPROTO_TCP) ) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ip_header->tot_len)) - (ip_header->ihl * 4) - (tcp_header->doff * 4);
-						if ( (ct->knox_sent + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + tcp_payload_size;
-						if ( (ntohs(tcp_header->dest) ==  DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ip_header->tot_len) - (ip_header->ihl * 4) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_sent, tcp_payload_size);
+						if ( (ntohs(th->dest) == DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
 							ct->knox_puid = skb->sk->knox_dns_uid;
 							ct->knox_ppid = skb->sk->knox_dns_pid;
 							memcpy(ct->parent_process_name,skb->sk->dns_process_name,sizeof(ct->parent_process_name)-1);
@@ -347,22 +369,18 @@ static unsigned int hook_func_ipv4_out_conntrack(void *priv, struct sk_buff *skb
 			} else if ( (ct) && (!nf_ct_is_dying(ct)) ) {
 				ip_header = (struct iphdr *)skb_network_header(skb);
 				if ( (ip_header) && (ip_header->protocol == IPPROTO_UDP) ) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_sent + udp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + udp_payload_size;
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_sent, udp_payload_size);
 					}
 				} else if ( (ip_header) && (ip_header->protocol == IPPROTO_TCP) ) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ip_header->tot_len)) - (ip_header->ihl * 4) - (tcp_header->doff * 4);
-						if ( (ct->knox_sent + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + tcp_payload_size;
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ip_header->tot_len) - (ip_header->ihl * 4) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_sent, tcp_payload_size);
 					}
 				} else {
 					ct->knox_sent = 0;
@@ -377,8 +395,6 @@ static unsigned int hook_func_ipv4_out_conntrack(void *priv, struct sk_buff *skb
 /* IPv6 hook function to copy information from struct socket into struct nf_conn during first packet of the network flow */
 static unsigned int hook_func_ipv6_out_conntrack(void *priv, struct sk_buff *skb, const struct nf_hook_state *state) {
 	struct ipv6hdr *ipv6_header = NULL;
-	struct tcphdr *tcp_header = NULL;
-	struct udphdr *udp_header = NULL;
 	struct nf_conn *ct = NULL;
 	enum ip_conntrack_info ctinfo;
 	struct nf_conntrack_tuple *tuple = NULL;
@@ -428,28 +444,24 @@ static unsigned int hook_func_ipv6_out_conntrack(void *priv, struct sk_buff *skb
 				}
 				ipv6_header = (struct ipv6hdr *)skb_network_header(skb);
 				if ( (ipv6_header) && (ipv6_header->nexthdr == IPPROTO_UDP) ) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_sent + udp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + udp_payload_size;
-						if ( (ntohs(udp_header->dest) ==  DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_sent, udp_payload_size);
+						if ( (ntohs(uh->dest) == DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
 							ct->knox_puid = skb->sk->knox_dns_uid;
 							ct->knox_ppid = skb->sk->knox_dns_pid;
 							memcpy(ct->parent_process_name,skb->sk->dns_process_name,sizeof(ct->parent_process_name)-1);
 						}
 					}
 				} else if ( (ipv6_header) && (ipv6_header->nexthdr == IPPROTO_TCP) ) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ipv6_header->payload_len)) - (tcp_header->doff * 4);
-						if ( (ct->knox_sent + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + tcp_payload_size;
-						if ( (ntohs(tcp_header->dest) ==  DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ipv6_header->payload_len) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_sent, tcp_payload_size);
+						if ( (ntohs(th->dest) == DNS_PORT_NAP) && (ct->knox_uid == INIT_UID_NAP) && (skb->sk->knox_dns_uid > INIT_UID_NAP) ) {
 							ct->knox_puid = skb->sk->knox_dns_uid;
 							ct->knox_ppid = skb->sk->knox_dns_pid;
 							memcpy(ct->parent_process_name,skb->sk->dns_process_name,sizeof(ct->parent_process_name)-1);
@@ -462,22 +474,18 @@ static unsigned int hook_func_ipv6_out_conntrack(void *priv, struct sk_buff *skb
 			} else if ( (ct) && (!nf_ct_is_dying(ct)) ) {
 				ipv6_header = (struct ipv6hdr *)skb_network_header(skb);
 				if ( (ipv6_header) && (ipv6_header->nexthdr == IPPROTO_UDP) ) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_sent + udp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + udp_payload_size;
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_sent, udp_payload_size);
 					}
 				} else if ( (ipv6_header) && (ipv6_header->nexthdr == IPPROTO_TCP) ) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ipv6_header->payload_len)) - (tcp_header->doff * 4);
-						if ( (ct->knox_sent + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_sent = ULLONG_MAX;
-						else
-							ct->knox_sent = ct->knox_sent + tcp_payload_size;
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ipv6_header->payload_len) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_sent, tcp_payload_size);
 					}
 				} else {
 					ct->knox_sent = 0;
@@ -491,8 +499,6 @@ static unsigned int hook_func_ipv6_out_conntrack(void *priv, struct sk_buff *skb
 
 static unsigned int hook_func_ipv4_in_conntrack(void *priv, struct sk_buff *skb, const struct nf_hook_state *state) {
 	struct iphdr *ip_header = NULL;
-	struct tcphdr *tcp_header = NULL;
-	struct udphdr *udp_header = NULL;
 	struct nf_conn *ct = NULL;
 	enum ip_conntrack_info ctinfo;
 
@@ -502,22 +508,18 @@ static unsigned int hook_func_ipv4_in_conntrack(void *priv, struct sk_buff *skb,
 			ct = nf_ct_get(skb, &ctinfo);
 			if ( (ct) && (!nf_ct_is_dying(ct)) ) {
 				if (ip_header->protocol == IPPROTO_TCP) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ip_header->tot_len)) - (ip_header->ihl * 4) - (tcp_header->doff * 4);
-						if ( (ct->knox_recv + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_recv = ULLONG_MAX;
-						else
-							ct->knox_recv = ct->knox_recv + tcp_payload_size;
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ip_header->tot_len) - (ip_header->ihl * 4) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_recv, tcp_payload_size);
 					}
 				} else if (ip_header->protocol == IPPROTO_UDP) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_recv + udp_payload_size) > ULLONG_MAX )
-							ct->knox_recv = ULLONG_MAX;
-						else
-							ct->knox_recv = ct->knox_recv + udp_payload_size;
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_recv, udp_payload_size);
 					}
 				} else {
 					ct->knox_recv = 0;
@@ -531,8 +533,6 @@ static unsigned int hook_func_ipv4_in_conntrack(void *priv, struct sk_buff *skb,
 
 static unsigned int hook_func_ipv6_in_conntrack(void *priv, struct sk_buff *skb, const struct nf_hook_state *state) {
 	struct ipv6hdr *ipv6_header = NULL;
-	struct tcphdr *tcp_header = NULL;
-	struct udphdr *udp_header = NULL;
 	struct nf_conn *ct = NULL;
 	enum ip_conntrack_info ctinfo;
 
@@ -542,22 +542,18 @@ static unsigned int hook_func_ipv6_in_conntrack(void *priv, struct sk_buff *skb,
 			ct = nf_ct_get(skb, &ctinfo);
 			if ( (ct) && (!nf_ct_is_dying(ct)) ) {
 				if (ipv6_header->nexthdr == IPPROTO_TCP) {
-					tcp_header = (struct tcphdr *)skb_transport_header(skb);
-					if (tcp_header) {
-						int tcp_payload_size = (ntohs(ipv6_header->payload_len)) - (tcp_header->doff * 4);
-						if ( (ct->knox_recv + tcp_payload_size) > ULLONG_MAX )
-							ct->knox_recv = ULLONG_MAX;
-						else
-							ct->knox_recv = ct->knox_recv + tcp_payload_size;
+					struct tcphdr _th;
+					const struct tcphdr *th = ncm_get_tcphdr(skb, &_th);
+					if (th) {
+						int tcp_payload_size = (int)ntohs(ipv6_header->payload_len) - (th->doff * 4);
+						ncm_add_bytes(&ct->knox_recv, tcp_payload_size);
 					}
 				} else if (ipv6_header->nexthdr == IPPROTO_UDP) {
-					udp_header = (struct udphdr *)skb_transport_header(skb);
-					if (udp_header) {
-						int udp_payload_size = (ntohs(udp_header->len)) - sizeof(struct udphdr);
-						if ( (ct->knox_recv + udp_payload_size) > ULLONG_MAX )
-							ct->knox_recv = ULLONG_MAX;
-						else
-							ct->knox_recv = ct->knox_recv + udp_payload_size;
+					struct udphdr _uh;
+					const struct udphdr *uh = ncm_get_udphdr(skb, &_uh);
+					if (uh) {
+						int udp_payload_size = (int)ntohs(uh->len) - (int)sizeof(struct udphdr);
+						ncm_add_bytes(&ct->knox_recv, udp_payload_size);
 					}
 				} else {
 					ct->knox_recv = 0;
@@ -729,6 +725,9 @@ static ssize_t ncm_copy_data_user_64(char __user *buf, size_t count)
 	unsigned long copied;
 	int read = 0;
 
+	if (count < sizeof(struct knox_user_socket_metadata))
+		return -EINVAL;
+
 	if (mutex_lock_interruptible(&ncm_lock)) {
 		NCM_LOGE("ncm_copy_data_user failed:Signal interuption \n");
 		return 0;
@@ -764,7 +763,9 @@ static ssize_t ncm_copy_data_user_64(char __user *buf, size_t count)
 	memcpy(user_copy.interface_name, kcm.interface_name, sizeof(user_copy.interface_name)-1);
 
 	copied = copy_to_user(buf, &user_copy, sizeof(struct knox_user_socket_metadata));
-	return count;
+	if (copied)
+		return -EFAULT;
+	return sizeof(struct knox_user_socket_metadata);
 }
 #else
 static ssize_t ncm_copy_data_user(char __user *buf, size_t count)
@@ -774,6 +775,9 @@ static ssize_t ncm_copy_data_user(char __user *buf, size_t count)
 
 	unsigned long copied;
 	int read = 0;
+
+	if (count < sizeof(struct knox_user_socket_metadata))
+		return -EINVAL;
 
 	if (mutex_lock_interruptible(&ncm_lock)) {
 		NCM_LOGE("ncm_copy_data_user failed:Signal interuption \n");
@@ -855,17 +859,19 @@ static ssize_t ncm_write(struct file *file, const char __user *buf, size_t count
 		return -EACCES;
 	}
 	memset(intermediate_string,'\0',sizeof(intermediate_string));
-	ret = copy_from_user(intermediate_string,buf,sizeof(intermediate_string)-1);
-	if(ret == 0)
-	{
-		intermediate_value = simple_strtol(intermediate_string, NULL, 10);
-		if (intermediate_value > 0) {
-			update_intermediate_timeout(intermediate_value);
-			update_intermediate_flag(intermediate_activated_flag);
-			return strlen(intermediate_string);
-		}
+	if (count == 0)
+		return 0;
+	ret = copy_from_user(intermediate_string, buf,
+			     min_t(size_t, count, sizeof(intermediate_string) - 1));
+	if (ret)
+		return -EFAULT;
+	intermediate_value = simple_strtol(intermediate_string, NULL, 10);
+	if (intermediate_value > 0) {
+		update_intermediate_timeout(intermediate_value);
+		update_intermediate_flag(intermediate_activated_flag);
+		return min_t(size_t, count, sizeof(intermediate_string) - 1);
 	}
-	return intermediate_value;
+	return -EINVAL;
 }
 
 
@@ -961,28 +967,13 @@ static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg
 }
 
 static unsigned int ncm_poll(struct file *file, poll_table *pt) {
-	int mask = 0;
-	int ret = 0;
-	if (kfifo_is_empty(&knox_sock_info)) {
-		ret = wait_event_interruptible_timeout(ncm_wq, !kfifo_is_empty(&knox_sock_info), msecs_to_jiffies(WAIT_TIMEOUT));
-		switch (ret) {
-		case -ERESTARTSYS:
-			mask = -EINTR;
-			break;
-		case 0:
-			mask = 0;
-			break;
-		case 1:
-			mask |= POLLIN | POLLRDNORM;
-			break;
-		default:
-			mask |= POLLIN | POLLRDNORM;
-			break;
-		}
-		return mask;
-	} else {
+	unsigned int mask = 0;
+
+	if (!kfifo_initialized(&knox_sock_info))
+		return 0;
+	poll_wait(file, &ncm_wq, pt);
+	if (!kfifo_is_empty(&knox_sock_info))
 		mask |= POLLIN | POLLRDNORM;
-	}
 	return mask;
 }
 

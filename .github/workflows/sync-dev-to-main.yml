@@ -19,10 +19,16 @@ permissions:
   id-token: write
   attestations: write
 
+concurrency:
+  group: sync-dev-to-main
+  cancel-in-progress: false
+
 jobs:
   sync:
     name: Merge dev into main (non-debug)
     runs-on: ubuntu-22.04
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
       - name: Check out main
         uses: actions/checkout@v4
@@ -31,6 +37,7 @@ jobs:
           fetch-depth: 0
 
       - name: Merge origin/dev preserving main non-debug config
+        id: merge
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -42,6 +49,7 @@ jobs:
 
           if git merge-base --is-ancestor origin/dev HEAD; then
             echo "main already contains origin/dev; nothing new to merge."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -51,22 +59,26 @@ jobs:
           sed -i 's/^CONFIG_KSU_DEBUG=y$/# CONFIG_KSU_DEBUG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^CONFIG_KSU_SUSFS_ENABLE_LOG=y$/# CONFIG_KSU_SUSFS_ENABLE_LOG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^# CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is not set$/CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^CONFIG_IKCONFIG_PROC=y$/# CONFIG_IKCONFIG_PROC is not set/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^CONFIG_DEBUG_INFO=y$/# CONFIG_DEBUG_INFO is not set/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^CONFIG_SDFAT_DEBUG=y$/# CONFIG_SDFAT_DEBUG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
+          sed -i 's/^CONFIG_SDFAT_DBG_MSG=y$/# CONFIG_SDFAT_DBG_MSG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
 
-          # Restore main's non-debug CI config checker from HEAD
-          git checkout HEAD -- ci/check-kernel-config.sh
-          # Ensure BBR & NOOP defaults are required on main too
-          if ! grep -Fq 'CONFIG_DEFAULT_BBR=y' ci/check-kernel-config.sh; then
-            sed -i 's/CONFIG_DEFAULT_CUBIC=y/CONFIG_DEFAULT_BBR=y\n\tCONFIG_DEFAULT_NOOP=y/' ci/check-kernel-config.sh
-          fi
+          # Assert required production toggles actually took effect
+          grep -Fxq '# CONFIG_KSU_DEBUG is not set' arch/arm64/configs/a20s_eur_open_defconfig
+          grep -Fxq '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set' arch/arm64/configs/a20s_eur_open_defconfig
+          grep -Fxq 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' arch/arm64/configs/a20s_eur_open_defconfig
+          grep -Fxq '# CONFIG_IKCONFIG_PROC is not set' arch/arm64/configs/a20s_eur_open_defconfig
 
           bash -n ci/check-kernel-config.sh
           sh -n anykernel/anykernel.sh
 
-          echo "=== Diff vs origin/dev (must be non-debug toggle only) ==="
+          echo "=== Diff vs origin/dev (must be production toggles only) ==="
           git diff origin/dev --stat
 
           if [ "$DRY_RUN" = "true" ]; then
             echo "Dry run enabled; skipping commit and push."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -74,11 +86,12 @@ jobs:
           git add -A
           git commit -m "release(${TAG_LABEL}): sync dev into main (non-debug)"
           git push origin main
+          echo "merged=true" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     name: Build main and publish release
     needs: sync
-    if: ${{ !inputs.dry_run }}
+    if: ${{ needs.sync.outputs.merged == 'true' && !inputs.dry_run }}
     permissions:
       contents: write
       id-token: write

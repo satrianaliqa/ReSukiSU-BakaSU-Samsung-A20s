@@ -65,12 +65,12 @@ struct wakeup_source wakesrc;
 //-Bug 436909 huangcunzhu_wt,20190416,MODIFY sar work when sleeping
 
 #if ABOV_DEBUG
-#define LOG_INFO(fmt, args...)    pr_info(LOG_TAG fmt, ##args)
+#define LOG_INFO(fmt, args...)    pr_debug(LOG_TAG fmt, ##args)
 #else
 #define LOG_INFO(fmt, args...)
 #endif
 
-#define LOG_DBG(fmt, args...)	pr_info(LOG_TAG fmt, ##args)
+#define LOG_DBG(fmt, args...)	pr_debug(LOG_TAG fmt, ##args)
 #define LOG_ERR(fmt, args...)   pr_err(LOG_TAG fmt, ##args)
 
 static int last_val;

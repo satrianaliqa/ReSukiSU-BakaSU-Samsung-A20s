@@ -200,6 +200,10 @@ static int sdcardfs_mmap(struct file *file, struct vm_area_struct *vma)
 	 *
 	 * XXX: the VFS should have a cleaner way of finding the lower vm_ops
 	 */
+	if (!lower_file->f_op || !lower_file->f_op->mmap) {
+		err = -ENODEV;
+		goto out;
+	}
 	err = lower_file->f_op->mmap(lower_file, vma);
 	if (err) {
 		pr_err("sdcardfs: lower mmap failed %d\n", err);

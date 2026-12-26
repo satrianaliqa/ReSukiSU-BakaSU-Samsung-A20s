@@ -75,6 +75,9 @@ unsigned int bufsiz = 4096;
 
 int gpio_irq;
 int request_irq_done = 0;
+static bool irq_gpio_requested;
+static bool vcc_gpio_requested;
+static bool rst_gpio_requested;
 /* int t_mode = 255; */
 
 struct ioctl_cmd {
@@ -314,11 +317,13 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 				__func__);
 			goto done;
 		}
+		irq_gpio_requested = true;
 		status = gpio_direction_input(etspi->irqPin);
 		if (status < 0) {
 			pr_err("%s gpio_direction_input IRQ failed\n",
 				__func__);
 			gpio_free(etspi->irqPin);
+			irq_gpio_requested = false;
 			goto done;
 		}
 		gpio_irq = gpio_to_irq(etspi->irqPin);
@@ -326,6 +331,7 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 			DEBUG_PRINT("%s gpio_to_irq failed\n", __func__);
 			status = gpio_irq;
 			gpio_free(etspi->irqPin);
+			irq_gpio_requested = false;
 			goto done;
 		}
 
@@ -364,6 +370,7 @@ int Interrupt_Init(struct etspi_data *etspi, int int_mode, int detect_period, in
 		DEBUG_PRINT("[Interrupt_Init]:request_irq return: %d\n", err);
 		if (err) {
 			gpio_free(etspi->irqPin);
+			irq_gpio_requested = false;
 			status = err;
 			goto done;
 		}
@@ -513,8 +520,10 @@ int etspi_reset_request(struct etspi_data *etspi)
 		if (status < 0) {
 			pr_err("%s gpio_requset etspi_Reset failed\n",
 				__func__);
-			goto etspi_reset_request_failed;
+			pr_err("%s is failed\n", __func__);
+			return status;
 		}
+		rst_gpio_requested = true;
 		status = gpio_direction_output(etspi->rstPin, 1);
 		if (status < 0) {
 			pr_err("%s gpio_direction_output Reset failed\n",
@@ -527,7 +536,10 @@ int etspi_reset_request(struct etspi_data *etspi)
 	}
 	return status;
 	etspi_reset_request_failed:
-	gpio_free(etspi->rstPin);
+	if (rst_gpio_requested) {
+		gpio_free(etspi->rstPin);
+		rst_gpio_requested = false;
+	}
 	pr_err("%s is failed\n", __func__);
 	return status;
 }
@@ -592,6 +604,7 @@ static long etspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	DEBUG_PRINT("%s\n", __func__);
 
 	etspi = filp->private_data;
+	mutex_lock(&etspi->buf_lock);
 
 	switch (cmd) {
 	case INT_TRIGGER_INIT:
@@ -637,13 +650,23 @@ static long etspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case FP_FREE_GPIO:
 			DEBUG_PRINT("fp_ioctl <<< fp fpio free\n");
 			if (request_irq_done) {
+				disable_irq_wake(gpio_irq);
 				free_irq(gpio_irq, etspi);
 				request_irq_done = 0;
 				etspi->irq_enable_flag = 0;
 			}
-			gpio_free(etspi->irqPin);
-			gpio_free(etspi->vcc_Pin);
-			gpio_free(etspi->rstPin);
+			if (irq_gpio_requested) {
+				gpio_free(etspi->irqPin);
+				irq_gpio_requested = false;
+			}
+			if (vcc_gpio_requested) {
+				gpio_free(etspi->vcc_Pin);
+				vcc_gpio_requested = false;
+			}
+			if (rst_gpio_requested) {
+				gpio_free(etspi->rstPin);
+				rst_gpio_requested = false;
+			}
 		goto done;
 
 	default:
@@ -651,6 +674,7 @@ static long etspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	break;
 	}
 done:
+	mutex_unlock(&etspi->buf_lock);
 	return retval;
 }
 
@@ -748,7 +772,8 @@ int etspi_platformInit(struct etspi_data *etspi)
 				__func__);
 			goto etspi_platformInit_rst_failed;
 		}
-		gpio_direction_output(etspi->rstPin, 1);
+		rst_gpio_requested = true;
+		status = gpio_direction_output(etspi->rstPin, 1);
 		if (status < 0) {
 			pr_err("%s gpio_direction_output Reset failed\n",
 					__func__);
@@ -765,7 +790,8 @@ int etspi_platformInit(struct etspi_data *etspi)
 				__func__);
 			goto etspi_platformInit_gpio_init_failed;
 		}
-		gpio_direction_output(etspi->vcc_Pin, 1);
+		vcc_gpio_requested = true;
+		status = gpio_direction_output(etspi->vcc_Pin, 1);
 		if (status < 0) {
 			pr_err("%s gpio_direction_output vcc_Pin failed\n",
 					__func__);
@@ -802,10 +828,16 @@ etspi_platformInit_gpio_init_failed:
 #ifdef egis_1v8
 	gpio_free(etspi->vdd_18v_Pin);
 #endif
-	gpio_free(etspi->vcc_Pin);
+	if (vcc_gpio_requested) {
+		gpio_free(etspi->vcc_Pin);
+		vcc_gpio_requested = false;
+	}
 #ifdef	Not_support_for_Sumsung_N9_Dual_sensor
 etspi_platformInit_rst_failed:
-	gpio_free(etspi->rstPin);
+	if (rst_gpio_requested) {
+		gpio_free(etspi->rstPin);
+		rst_gpio_requested = false;
+	}
 #endif
 
 	pr_err("%s is failed\n", __func__);
@@ -939,11 +971,47 @@ static struct platform_driver etspi_driver = {
 
 static int etspi_remove(struct platform_device *pdev)
 {
+	struct etspi_data *etspi = dev_get_drvdata(&pdev->dev);
+
 	DEBUG_PRINT("%s(#%d)\n", __func__, __LINE__);
-	free_irq(gpio_irq, NULL);
-	//del_timer_sync(&fps_ints.timer);
+	if (request_irq_done) {
+		disable_irq_wake(gpio_irq);
+		free_irq(gpio_irq, etspi);
+		request_irq_done = 0;
+		if (etspi)
+			etspi->irq_enable_flag = 0;
+	}
+	del_timer_sync(&fps_ints.timer);
 	wakeup_source_destroy(&wakeup_source_fp);
-	request_irq_done = 0;
+	sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
+	if (etspi) {
+		if (irq_gpio_requested) {
+			gpio_free(etspi->irqPin);
+			irq_gpio_requested = false;
+		}
+		if (vcc_gpio_requested) {
+			gpio_free(etspi->vcc_Pin);
+			vcc_gpio_requested = false;
+		}
+		if (rst_gpio_requested) {
+			gpio_free(etspi->rstPin);
+			rst_gpio_requested = false;
+		}
+		mutex_lock(&device_list_lock);
+		list_del(&etspi->device_entry);
+		clear_bit(MINOR(etspi->devt), minors);
+		mutex_unlock(&device_list_lock);
+		if (!IS_ERR_OR_NULL(etspi_class))
+			device_destroy(etspi_class, etspi->devt);
+		if (g_data == etspi)
+			g_data = NULL;
+		kfree(etspi);
+	}
+	if (!IS_ERR_OR_NULL(etspi_class)) {
+		class_destroy(etspi_class);
+		etspi_class = NULL;
+	}
+	unregister_chrdev(ET523_MAJOR, etspi_driver.driver.name);
 	/* t_mode = 255; */
 	return 0;
 }
@@ -1004,6 +1072,9 @@ static int etspi_probe(struct platform_device *pdev)
 	etspi = kzalloc(sizeof(*etspi), GFP_KERNEL);
 	if (etspi == NULL) {
 		pr_err("%s - Failed to kzalloc\n", __func__);
+		class_destroy(etspi_class);
+		etspi_class = NULL;
+		unregister_chrdev(ET523_MAJOR, etspi_driver.driver.name);
 		return -ENOMEM;
 	}
 	
@@ -1130,23 +1201,46 @@ static int etspi_probe(struct platform_device *pdev)
 	status = sysfs_create_group(&dev->kobj, &attribute_group);
 	if (status) {
 		pr_err("%s could not create sysfs\n", __func__);
+		del_timer_sync(&fps_ints.timer);
+		wakeup_source_destroy(&wakeup_source_fp);
 		goto etspi_probe_failed;
 	}
 	request_irq_done = 0;
 	return status;
 
 etspi_probe_failed:
-	device_destroy(etspi_class, etspi->devt);
-	class_destroy(etspi_class);
+	mutex_lock(&device_list_lock);
+	list_del_init(&etspi->device_entry);
+	if (etspi->devt)
+		clear_bit(MINOR(etspi->devt), minors);
+	mutex_unlock(&device_list_lock);
+	if (etspi->devt)
+		device_destroy(etspi_class, etspi->devt);
+	dev_set_drvdata(dev, NULL);
 
 etspi_probe_platformInit_failed:
+	if (vcc_gpio_requested) {
+		gpio_free(etspi->vcc_Pin);
+		vcc_gpio_requested = false;
+	}
+	if (rst_gpio_requested) {
+		gpio_free(etspi->rstPin);
+		rst_gpio_requested = false;
+	}
+	if (g_data == etspi)
+		g_data = NULL;
 etspi_probe_parse_dt_failed:
-	kfree(etspi);
-	pr_err("%s is failed\n", __func__);
+	if (!IS_ERR_OR_NULL(etspi_class)) {
+		class_destroy(etspi_class);
+		etspi_class = NULL;
+	}
+	unregister_chrdev(ET523_MAJOR, etspi_driver.driver.name);
 #if EGIS_NAVI_INPUT
 	uinput_egis_destroy(etspi);
 	sysfs_egis_destroy(etspi);
 #endif
+	kfree(etspi);
+	pr_err("%s is failed\n", __func__);
 
 	return status;
 }
