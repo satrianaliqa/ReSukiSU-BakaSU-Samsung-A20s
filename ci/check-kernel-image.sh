@@ -24,16 +24,29 @@ if [[ "${magic}" != "1f8b" ]]; then
 fi
 
 python3 - "${IMAGE}" <<'PY'
-import sys
+import struct, sys
 
 with open(sys.argv[1], "rb") as f:
     data = f.read()
 
-idx = data.find(b"\xd0\x0d\xfe\xed", 2)
-if idx < 0:
-    print("Kernel image is missing appended FDT/DTB magic (d00dfeed).", file=sys.stderr)
+start = 2
+found = -1
+while True:
+    idx = data.find(b"\xd0\x0d\xfe\xed", start)
+    if idx < 0:
+        break
+    if idx + 24 <= len(data):
+        totalsize = struct.unpack(">I", data[idx + 4:idx + 8])[0]
+        version = struct.unpack(">I", data[idx + 20:idx + 24])[0]
+        if version == 17 and 40 <= totalsize <= len(data) - idx:
+            found = idx
+            break
+    start = idx + 1
+
+if found < 0:
+    print("Kernel image is missing a valid appended FDT/DTB (magic d00dfeed, version 17).", file=sys.stderr)
     sys.exit(1)
-print(f"Found appended DTB magic at offset {idx}.")
+print(f"Found valid appended DTB (version 17) at offset {found}.")
 PY
 
 echo "Kernel image checks passed (${image_size} bytes, gzip+DTB format)."

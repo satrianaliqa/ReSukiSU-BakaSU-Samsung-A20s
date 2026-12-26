@@ -5,6 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KSU_DIR="${ROOT_DIR}/KernelSU-Next"
 KSU_COMMIT="477ae3f9dd6bc028ec8892e6367ae123d3b00604"
 
+if [[ ! -d "${KSU_DIR}" ]]; then
+	echo "BakaSU source directory is missing: ${KSU_DIR}" >&2
+	exit 1
+fi
+
 if [[ "$(git -C "${KSU_DIR}" rev-parse HEAD)" != "${KSU_COMMIT}" ]]; then
 	echo "BakaSU is not pinned to the tested commit ${KSU_COMMIT}." >&2
 	exit 1

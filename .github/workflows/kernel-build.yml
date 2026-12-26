@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "main"
+      - "dev"
     paths-ignore:
       - "**.md"
       - ".github/copilot-instructions.md"
@@ -15,6 +16,7 @@ on:
   pull_request:
     branches:
       - "main"
+      - "dev"
     paths-ignore:
       - "**.md"
       - ".github/copilot-instructions.md"
@@ -44,32 +46,36 @@ on:
         type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: a20s-kernel-ci-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   kernel-build:
     name: Configure and build A20s kernel
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    outputs:
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      release_version: ${{ steps.version.outputs.release_version }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
     steps:
       - name: Check out kernel
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential cpio flex git jq libelf-dev libssl-dev \
-            libtinfo5 python-is-python3 python3 shellcheck unzip zip
+            libtinfo5 nodejs python-is-python3 python3 shellcheck unzip zip
 
       - name: Cache pinned LLVM and GCC toolchains
         id: toolchain-cache
@@ -81,7 +87,7 @@ jobs:
       - name: Fetch pinned LLVM and GCC toolchains
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --filter=blob:none --no-checkout --depth=1 \
+          git clone --filter=blob:none --no-checkout \
             --branch toolchain \
             https://github.com/GoRhanHee/aarch64-android-4.9_llvm-10.0.git \
             toolchain
@@ -95,24 +101,38 @@ jobs:
 
       - name: Fetch pinned BakaSU (ReSukiSU)
         run: |
+          KSU_COMMIT="$(grep -E '^KSU_COMMIT=' ci/check-kernel-source.sh | cut -d'"' -f2)"
+          test -n "$KSU_COMMIT"
           git clone --filter=blob:none \
             https://github.com/Baka-SU/BakaSU.git KernelSU-Next
-          git -C KernelSU-Next checkout --detach \
-            477ae3f9dd6bc028ec8892e6367ae123d3b00604
+          git -C KernelSU-Next checkout --detach "$KSU_COMMIT"
           git -C KernelSU-Next apply \
             "${GITHUB_WORKSPACE}/patches/bakasu-susfs-v2.3.0-compat.patch"
           ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
           bash ci/check-kernel-source.sh
 
-      - name: Validate build scripts
+      - name: Validate build and helper scripts
         run: |
           sh -n anykernel/anykernel.sh
+          python3 - <<'PY'
+          import re, subprocess, tempfile
+          from pathlib import Path
+          src = Path("anykernel/anykernel.sh").read_text()
+          blocks = re.findall(r"cat << 'EOF' > /data/adb/service\.d/([^\n]+)\n(.*?)\nEOF", src, re.S)
+          assert len(blocks) == 2, f"Expected 2 embedded scripts, got {len(blocks)}"
+          for name, body in blocks:
+              with tempfile.NamedTemporaryFile("w", suffix=".sh") as f:
+                  f.write(body + "\n")
+                  f.flush()
+                  subprocess.run(["sh", "-n", f.name], check=True)
+          PY
           bash -n build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
             ci/build-anykernel.sh
           shellcheck build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
             ci/build-anykernel.sh
+          node --check .github/scripts/weekly-audit.mjs
 
       - name: Determine release version
         id: version
@@ -121,9 +141,13 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${INPUT_RELEASE_TAG:-}" ]; then
-            RELEASE_TAG="$INPUT_RELEASE_TAG"
+            if ! [[ "$INPUT_RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid release_tag override: ${INPUT_RELEASE_TAG}" >&2
+              exit 1
+            fi
+            RELEASE_TAG="v${INPUT_RELEASE_TAG#v}"
           else
-            LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
             if [ -z "$LATEST_TAG" ]; then
               RELEASE_TAG="v1.0.000"
             else
@@ -143,7 +167,15 @@ jobs:
         env:
           JOBS: 4
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-        run: ./build_kernel.sh
+          TARGET_REF: ${{ inputs.ref || github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_REF" = "refs/heads/main" ]; then
+            export KSU_BUILD_MODE="prod"
+          else
+            export KSU_BUILD_MODE="dev"
+          fi
+          ./build_kernel.sh
 
       - name: Verify build artifacts
         run: |
@@ -164,10 +196,21 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
 
+      - name: Capture build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          ZIP_PATH="$(find out -maxdepth 1 -name 'Samsung-A20s-*.zip' | head -n 1)"
+          test -s "$ZIP_PATH"
+          ZIP_NAME="$(basename "$ZIP_PATH")"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Upload kernel build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: a20s-kernel-${{ github.sha }}
+          name: a20s-kernel-${{ steps.meta.outputs.commit_sha }}
           if-no-files-found: error
           path: |
             out/Samsung-A20s-*.zip
@@ -175,17 +218,33 @@ jobs:
             out/.config
             out/System.map
 
-      - name: Prepare autonomous release assets (main only)
+  release:
+    name: Attest and publish GitHub Release (main only)
+    needs: kernel-build
+    if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download kernel build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: a20s-kernel-${{ needs.kernel-build.outputs.commit_sha }}
+          path: out
+
+      - name: Prepare autonomous release assets
         id: release_prep
-        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          RELEASE_TAG: ${{ needs.kernel-build.outputs.release_tag }}
+          ZIP_NAME: ${{ needs.kernel-build.outputs.zip_name }}
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find out -maxdepth 1 -name 'Samsung-A20s-*.zip' | head -n 1)"
+          ZIP_PATH="out/${ZIP_NAME}"
           test -s "$ZIP_PATH"
-          ZIP_NAME="$(basename "$ZIP_PATH")"
 
           # Fetch latest official BakaSU Manager ARM64 APK
           REL_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
@@ -193,8 +252,18 @@ jobs:
           BAKASU_TAG="$(echo "$REL_JSON" | jq -r '.tag_name')"
           APK_NAME="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-arm64-v8a-release.apk") and (contains("wear") | not))][0].name')"
           APK_URL="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-arm64-v8a-release.apk") and (contains("wear") | not))][0].browser_download_url')"
+          test -n "$BAKASU_TAG" && test "$BAKASU_TAG" != "null"
           test -n "$APK_NAME" && test "$APK_NAME" != "null"
           test -n "$APK_URL" && test "$APK_URL" != "null"
+
+          if ! [[ "$BAKASU_TAG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "Invalid BakaSU tag: ${BAKASU_TAG}" >&2
+            exit 1
+          fi
+          if ! [[ "$APK_NAME" =~ ^[A-Za-z0-9._-]+-arm64-v8a-release\.apk$ ]]; then
+            echo "Invalid APK filename: ${APK_NAME}" >&2
+            exit 1
+          fi
 
           APK_PATH="out/${APK_NAME}"
           curl -fsSL -L -o "$APK_PATH" "$APK_URL"
@@ -228,13 +297,11 @@ jobs:
 
       - name: Generate SLSA build provenance attestation
         id: attest
-        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ steps.release_prep.outputs.zip_path }}
 
       - name: Publish GitHub Release
-        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           ZIP_PATH: ${{ steps.release_prep.outputs.zip_path }}
@@ -247,69 +314,75 @@ jobs:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
-          EXTRA_ASSETS=""
-          if [ -n "${UPDATER_PATH:-}" ] && [ -s "$UPDATER_PATH" ]; then
-            EXTRA_ASSETS="${EXTRA_ASSETS} ${UPDATER_PATH}"
-          fi
-          if [ -n "${BUNDLE_PATH:-}" ] && [ -s "$BUNDLE_PATH" ]; then
-            cp "$BUNDLE_PATH" out/release-attestation.json
-            EXTRA_ASSETS="${EXTRA_ASSETS} out/release-attestation.json"
-          fi
+          EXTRA_ASSETS=()
+          UPDATER_BULLET=""
+          UPDATER_SHA_LINE=""
+          ATTEST_BULLET=""
 
           ZIP_SHA="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
           APK_SHA="$(sha256sum "$APK_PATH" | awk '{print $1}')"
 
-          cat << EOF | sed 's/^          //' > out/RELEASE_NOTES.md
+          if [ -n "${UPDATER_PATH:-}" ] && [ -s "$UPDATER_PATH" ]; then
+            EXTRA_ASSETS+=("$UPDATER_PATH")
+            UPDATER_SHA="$(sha256sum "$UPDATER_PATH" | awk '{print $1}')"
+            UPDATER_BULLET="- **\`A20s-Smart-Kernel-Updater.zip\`** — Autonomous KernelSU/BakaSU module for auto-checking & flashing future releases (detects exact version + SHA from \`/proc/version\`)."
+            UPDATER_SHA_LINE="${UPDATER_SHA}  A20s-Smart-Kernel-Updater.zip"
+          fi
+          if [ -n "${BUNDLE_PATH:-}" ] && [ -s "$BUNDLE_PATH" ]; then
+            cp "$BUNDLE_PATH" out/release-attestation.json
+            EXTRA_ASSETS+=(out/release-attestation.json)
+            ATTEST_BULLET="- **\`release-attestation.json\`** — SLSA build provenance attestation bundle for the kernel zip."
+          fi
+
+          {
+            cat <<EOF
           ## Overview & Compatibility
           Production (non-debug) Linux **4.9.227** kernel for **Samsung Galaxy A20s** (\`SM-A207F\` / \`SM-A207M\` / \`SM-A2070\`, SDM450/MSM8953), based on Samsung OSRC \`A207FXXS5CWF1\`. Compatible with **One UI 3.1 (Android 11)** as well as Custom ROMs and GSIs.
 
           ## Included Assets
           - **\`${ZIP_NAME}\`** — Smart **AnyKernel3** flashable kernel zip (auto-patches \`SignerVer02\` / AVB footer & bundles universal helpers).
           - **\`${APK_NAME}\`** — Official, unmodified **BakaSU Manager (ARM64)** from upstream [\`Baka-SU/BakaSU\` \`${BAKASU_TAG}\`](https://github.com/Baka-SU/BakaSU/releases/tag/${BAKASU_TAG}) (pinned kernel commit \`477ae3f9\`).
-          - **\`A20s-Smart-Kernel-Updater.zip\`** — Autonomous KernelSU/BakaSU module for auto-checking & flashing future releases (detects exact version + SHA from \`/proc/version\`).
-          - **\`release-attestation.json\`** — SLSA build provenance attestation bundle for the kernel zip.
+          EOF
+            [ -n "$UPDATER_BULLET" ] && printf '%s\n' "$UPDATER_BULLET"
+            [ -n "$ATTEST_BULLET" ] && printf '%s\n' "$ATTEST_BULLET"
+            cat <<EOF
           - **\`Source code (zip)\` / \`Source code (tar.gz)\`** — Automatically generated by GitHub.
 
           ## Key Features & Defaults
-          - **Root & Stealth:** BakaSU (ReSukiSU) + **SUSFS v2.3.0** (non-debug build, \`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\`, logging disabled).
-          - **Networking:** Built-in **WireGuard** (ARM64 NEON hardened), default TCP congestion control **BBR** + **FQ** qdisc.
+          - **Root & Stealth:** BakaSU (ReSukiSU) + **SUSFS v2.3.0** (non-debug build, \`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\`, logging disabled, \`/proc/config.gz\` disabled).
+          - **Networking:** Built-in **WireGuard** (ARM64 NEON hardened), default TCP congestion control **BBR** + **FQ** qdisc from boot.
           - **Storage & Memory:** Default eMMC I/O scheduler **NOOP**, **OverlayFS**, **ZRAM** (ZSTD/LZ4), ZRAM-friendly VM defaults.
           - **Smart AnyKernel3 Installer:**
-            - Automatically applies the Samsung **\`SignerVer02\`** fix (prevents *Secure Check Fail: boot*).
-            - Automatically installs a **Keymaster 4.0 HMAC** helper that runs **only if FBE encryption is disabled** (\`ro.crypto.state != encrypted\`), keeping Fingerprint & Face Unlock working on decrypted devices without affecting stock encrypted setups.
+            - Automatically applies the Samsung **\`SignerVer02\`** fix with boot-image size validation (prevents *Secure Check Fail: boot*).
+            - Automatically installs a **Keymaster 4.0 HMAC** helper that runs **only if FBE encryption is disabled** (\`ro.crypto.state != encrypted\`).
             - Automatically applies universal A20s runtime tuning (\`fq\` + \`bbr\`, \`noop\`, \`read_ahead_kb=128\`, ZRAM VM sysctls).
 
-          ## Stability & Security Hardening (Waves 1–5)
-          - **55+ low-level fixes** across WireGuard NEON, SUSFS/VFS hooks, OverlayFS, SDCardFS, SELinux, Binder, KGSL/Adreno, FastRPC (\`adsprpc\`), \`msm_ion\`, \`sch_fq\`, \`tcp_bbr\`, touchscreen drivers, Samsung BSP/debug, Wingtech monitor, and ARM64 perf.
-          - Restored Android 11 \`libhwbinder\` \`BINDER_TYPE_FDA\` FD cleanup on \`BC_FREE_BUFFER\` (fixes \`surfaceflinger\` / \`graphics.composer\` \`sync_file\` FD leak).
-          - Eliminated boot \`WARNING:\` traces (\`sec_powerkey\`, \`dcam_cal\`, Egis \`et523\` IRQ 61) and silenced KNOX \`xt_connmark\` softirq log spam.
-          - Fixed \`dcam_cal\` / \`msm_flash\` \`struct device\` memory leaks and Egis \`et523\` \`FP_FREE_GPIO\` / \`etspi_enable_set\` bugs.
-
-          ## Installation Guide
-          1. **Prerequisites:** Unlocked bootloader, working **TWRP** or **OrangeFox** recovery, and a **full backup of your \`boot\` partition**.
-          2. **Flash Kernel:** Boot into TWRP/OrangeFox → **Install** → select **\`${ZIP_NAME}\`** → swipe to flash.
-          3. **Reboot System:** Tap **Reboot System**. (No separate \`fixboot.zip\` needed — \`SignerVer02\` is handled automatically.)
-          4. **Install Manager:** Install **\`${APK_NAME}\`** (official APK from [\`Baka-SU/BakaSU\`](https://github.com/Baka-SU/BakaSU/releases/tag/${BAKASU_TAG})).
-          5. **Notes:**
-             - If your device uses **FBE disabled** (\`ro.crypto.state=unsupported\`), the bundled \`10-keymaster-hmac.sh\` helper completes Keymaster 4.0 HMAC agreement on boot automatically so Fingerprint & Face Unlock work.
-             - If you use SUSFS userspace tools, use **\`ksu_susfs\` v2.3.0** (v1.5.x is incompatible with the v2.3.0 kernel ABI).
+          ## Stability & Security Hardening (Waves 1–6)
+          - Fixed Wave 2 regressions in KGSL (\`sg_table\` uninitialized cleanup) & FastRPC (\`adsprpc\` \`MUNMAP_FD\` UAF, \`init->filelen\` overflow, \`GETPERF\` heap pointer leak).
+          - Hardened SUSFS v2.3.0 & VFS hooks (\`open_redirect\` UAF, \`vfs_statfs\` \`f_flags\`, \`lookup_open\` FUSE/race bypass, \`readdir\` dcache lookup, \`lock_mount_hash\` -> \`read_seqlock_excl\`, \`/proc/kallsyms\` hiding).
+          - Patched BakaSU 4.9 compat (\`add_filename_trans\`, lockless \`&policydb\` UAF, \`add_type\` OOM, silent \`ksu_handle_umount\`).
+          - Hardened QSEECOM, USB HID gadget, QCEdev, Knox \`xt_domainfilter\`/\`ncm\`, ZRAM, Egis \`et523\`, Ilitek \`ili9882n\`, \`touch-info\`, \`msm_flash\`, \`sensors_ssc\`, and backported \`CVE-2021-22555\` & \`CVE-2021-33909\`.
+          - Disabled unprivileged eBPF by default and enabled \`SLAB_FREELIST_RANDOM\`, \`SYN_COOKIES\`, \`BPF_JIT\`, and \`FORTIFY_SOURCE\`.
 
           ## Verification
           \`\`\`text
           ${ZIP_SHA}  ${ZIP_NAME}
           ${APK_SHA}  ${APK_NAME}
+          EOF
+            [ -n "$UPDATER_SHA_LINE" ] && printf '%s\n' "$UPDATER_SHA_LINE"
+            cat <<EOF
           \`\`\`
           Verify provenance with GitHub CLI:
           \`\`\`bash
           gh attestation verify ${ZIP_NAME} --repo ${GITHUB_REPOSITORY}
           \`\`\`
           EOF
+          } | sed 's/^          //' > out/RELEASE_NOTES.md
 
-          # shellcheck disable=SC2086
           gh release create "$RELEASE_TAG" \
             --target main \
             --title "${RELEASE_TAG} — Samsung Galaxy A20s (SM-A207F) | Linux 4.9.227 + BakaSU + SUSFS v2.3.0" \
             --notes-file out/RELEASE_NOTES.md \
             "$ZIP_PATH" \
             "$APK_PATH" \
-            $EXTRA_ASSETS
+            "${EXTRA_ASSETS[@]}"

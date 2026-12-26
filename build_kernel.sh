@@ -41,6 +41,9 @@ fi
 # without altering UTS_RELEASE / vermagic or leaking root keywords.
 export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-builder}"
 export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-a20s-${APP_VER}-g${SHORT_SHA}}"
+KBUILD_BUILD_USER="$(printf '%s' "${KBUILD_BUILD_USER}" | tr -cd 'A-Za-z0-9._-')"
+KBUILD_BUILD_HOST="$(printf '%s' "${KBUILD_BUILD_HOST}" | tr -cd 'A-Za-z0-9._-')"
+export KBUILD_BUILD_USER KBUILD_BUILD_HOST
 
 echo "Kernel build identity: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}"
 
@@ -55,7 +58,8 @@ make -C "${ROOT_DIR}" -j"${JOBS}" \
 	PRODUCT_SHIPPING_API_LEVEL="${PRODUCT_SHIPPING_API_LEVEL}" \
 	a20s_eur_open_defconfig
 
-bash "${ROOT_DIR}/ci/check-kernel-config.sh" "${OUT_DIR}/.config"
+KSU_BUILD_MODE="${KSU_BUILD_MODE:-auto}" \
+	bash "${ROOT_DIR}/ci/check-kernel-config.sh" "${OUT_DIR}/.config"
 
 make -C "${ROOT_DIR}" -j"${JOBS}" \
 	O="${OUT_DIR}" \
@@ -73,5 +77,13 @@ if [[ ! -s "${IMAGE}" ]]; then
 	echo "Kernel build did not produce ${IMAGE}" >&2
 	exit 1
 fi
+
+EXPECTED_RELEASE="4.9.227-perf+"
+ACTUAL_RELEASE="$(tr -d '[:space:]' < "${OUT_DIR}/include/config/kernel.release" || true)"
+if [[ "${ACTUAL_RELEASE}" != "${EXPECTED_RELEASE}" ]]; then
+	echo "vermagic/release mismatch: got '${ACTUAL_RELEASE}', expected '${EXPECTED_RELEASE}'" >&2
+	exit 1
+fi
+echo "Verified kernel release string: ${ACTUAL_RELEASE}"
 
 cp "${IMAGE}" "${OUT_DIR}/Image.gz-dtb"
