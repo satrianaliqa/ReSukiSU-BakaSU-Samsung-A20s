@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ==============================================================================
-# A20s Smart Kernel Updater v2.0.0 (Notify-Only + WebUI + Self-Update)
+# A20s Smart Kernel Updater v2.0.1 (Notify-Only + WebUI + Self-Update)
 # Pure /system/bin/sh — NO Termux, Python, or jq required.
 # Repo: satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s
 # ==============================================================================
@@ -462,12 +462,31 @@ notify_if_needed() {
 # Verification Helper & Downloads
 # ==============================================================================
 
+verify_zip_integrity() {
+    local path="$1" bb=""
+    # Prefer busybox unzip -tq (full CRC check; Android toybox unzip lacks -t)
+    for bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+        if [ -x "$bb" ]; then
+            "$bb" unzip -tq "$path" >/dev/null 2>&1
+            return $?
+        fi
+    done
+    if unzip -tq "$path" >/dev/null 2>&1; then
+        return 0
+    fi
+    if unzip -h 2>&1 | grep -q -- '-t'; then
+        return 1
+    fi
+    unzip -lq "$path" >/dev/null 2>&1
+}
+
 verify_downloaded_zip() {
     local path="$1" expected_size="$2" expected_sha="$3"
     local local_size local_sha
     [ -f "$path" ] || return 1
 
-    local_size="$(wc -c < "$path" 2>/dev/null || echo 0)"
+    local_size="$(wc -c < "$path" 2>/dev/null | tr -d '[:space:]')"
+    [ -z "$local_size" ] && local_size=0
     if [ -n "$expected_size" ] && [ "$expected_size" -gt 0 ] 2>/dev/null; then
         if [ "$local_size" -ne "$expected_size" ]; then
             log "[VERIFY] Ukuran tidak cocok! Expected=$expected_size Got=$local_size"
@@ -475,8 +494,8 @@ verify_downloaded_zip() {
         fi
     fi
 
-    if ! unzip -tq "$path" >/dev/null 2>&1; then
-        log "[VERIFY] File zip korup (unzip -tq gagal)."
+    if ! verify_zip_integrity "$path"; then
+        log "[VERIFY] File zip korup (verifikasi integritas zip gagal)."
         return 1
     fi
 
@@ -524,22 +543,24 @@ update_kernel() {
         return 1
     fi
 
+    local part="${KERNEL_PART}.$$"
     log "[KERNEL] Mengunduh $KERNEL_ASSET_NAME (${KERNEL_ASSET_SIZE} bytes)..."
-    rm -f "$KERNEL_PART"
-    if ! curl -fL --connect-timeout 20 --max-time 300 \
+    rm -f "$part"
+    if ! curl -fsSL --connect-timeout 20 --max-time 300 \
         -H "User-Agent: $UA" \
-        "$KERNEL_ASSET_URL" -o "$KERNEL_PART"; then
+        "$KERNEL_ASSET_URL" -o "$part"; then
         log "[KERNEL] Gagal mengunduh kernel zip."
-        rm -f "$KERNEL_PART"
+        rm -f "$part"
         return 1
     fi
 
-    if ! verify_downloaded_zip "$KERNEL_PART" "$KERNEL_ASSET_SIZE" "$KERNEL_ASSET_SHA"; then
-        rm -f "$KERNEL_PART"
+    if ! verify_downloaded_zip "$part" "$KERNEL_ASSET_SIZE" "$KERNEL_ASSET_SHA"; then
+        rm -f "$part"
         return 1
     fi
 
-    mv -f "$KERNEL_PART" "$KERNEL_ZIP"
+    mv -f "$part" "$KERNEL_ZIP"
+    chmod 644 "$KERNEL_ZIP" 2>/dev/null || true
     write_file "$VERIFY_FILE" "$KERNEL_VERSION_ID"
     clear_snooze
     log "[KERNEL] Verifikasi OK! Menulis OpenRecoveryScript ke $ORS..."
@@ -587,22 +608,24 @@ update_module() {
         return 1
     fi
 
+    local part="${MODULE_PART}.$$"
     log "[MODULE] Mengunduh $MOD_ASSET_NAME (${MOD_ASSET_SIZE} bytes)..."
-    rm -f "$MODULE_PART"
-    if ! curl -fL --connect-timeout 20 --max-time 180 \
+    rm -f "$part"
+    if ! curl -fsSL --connect-timeout 20 --max-time 180 \
         -H "User-Agent: $UA" \
-        "$MOD_ASSET_URL" -o "$MODULE_PART"; then
+        "$MOD_ASSET_URL" -o "$part"; then
         log "[MODULE] Gagal mengunduh modul zip."
-        rm -f "$MODULE_PART"
+        rm -f "$part"
         return 1
     fi
 
-    if ! verify_downloaded_zip "$MODULE_PART" "$MOD_ASSET_SIZE" "$MOD_ASSET_SHA"; then
-        rm -f "$MODULE_PART"
+    if ! verify_downloaded_zip "$part" "$MOD_ASSET_SIZE" "$MOD_ASSET_SHA"; then
+        rm -f "$part"
         return 1
     fi
 
-    mv -f "$MODULE_PART" "$MODULE_ZIP"
+    mv -f "$part" "$MODULE_ZIP"
+    chmod 644 "$MODULE_ZIP" 2>/dev/null || true
     log "[MODULE] Verifikasi OK! Memasang lewat ksud module install..."
     if ! "$KSUD_BIN" module install "$MODULE_ZIP"; then
         log "[MODULE] ksud module install gagal."
@@ -698,7 +721,7 @@ show_status() {
     get_battery_info
     local pid
     pid="$(read_file "$PID_FILE")"
-    echo "=== A20s Smart Kernel Updater (Notify-Only v2.0.0) ==="
+    echo "=== A20s Smart Kernel Updater (Notify-Only $(get_installed_module_ver)) ==="
     echo "Repo             : $REPO"
     echo "Kernel aktif     : $(uname -r) (${RUNNING_VER:-legacy} / ${RUNNING_SHA:-?})"
     echo "Kernel terbaru   : ${LATEST_TAG:-<belum dicek>} (${KERNEL_ASSET_NAME:-?})"

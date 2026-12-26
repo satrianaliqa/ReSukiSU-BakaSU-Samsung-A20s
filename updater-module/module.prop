@@ -1,6 +1,6 @@
 id=a20s-kernel-updater
 name=A20s Smart Kernel Updater
-version=v2.0.0
-versionCode=200
+version=v2.0.1
+versionCode=201
 author=satszz
 description=Notify-only kernel & updater module manager untuk Samsung Galaxy A20s (GitHub Releases, WebUI, Whats New, Remind Later / Skip, Kernel & Module self-update).
