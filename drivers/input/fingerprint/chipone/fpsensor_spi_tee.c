@@ -296,8 +296,9 @@ static long fpsensor_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
 
     case FPSENSOR_IOC_EXIT:
         fpsensor_disable_irq(fpsensor_dev);
-        if (fpsensor_dev->irq) {
-            free_irq(fpsensor_dev->irq, fpsensor_dev);
+        if (fpsensor_dev->irq > 0) {
+            devm_free_irq(&fpsensor_dev->spi->dev, fpsensor_dev->irq, fpsensor_dev);
+            fpsensor_dev->irq = 0;
             fpsensor_dev->irq_enabled = 0;
         }
         fpsensor_dev->device_available = 0;
@@ -342,8 +343,9 @@ static long fpsensor_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
         break;
     case FPSENSOR_IOC_REMOVE:
         fpsensor_disable_irq(fpsensor_dev);
-        if (fpsensor_dev->irq) {
-            free_irq(fpsensor_dev->irq, fpsensor_dev);
+        if (fpsensor_dev->irq > 0) {
+            devm_free_irq(&fpsensor_dev->spi->dev, fpsensor_dev->irq, fpsensor_dev);
+            fpsensor_dev->irq = 0;
             fpsensor_dev->irq_enabled = 0;
         }
         fpsensor_dev->device_available = 0;

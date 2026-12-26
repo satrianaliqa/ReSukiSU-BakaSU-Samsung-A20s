@@ -4523,15 +4523,18 @@ static ssize_t tthe_get_panel_data_debugfs_write(struct file *filp,
 		goto exit;
 	}
 	ret = copy_from_user(buf_in + (*ppos), buf, count);
-	if (ret)
+	if (ret) {
+		ret = -EFAULT;
 		goto exit;
+	}
 	buf_in[*ppos + count] = 0;
 
 	length = cyttsp5_ic_parse_input(dev, buf_in, count, dad->ic_buf,
 			CY_MAX_PRBUF_SIZE);
-	if (length <= 0) {
+	if (length < 7) {
 		dev_err(dev, "%s: %s Group Data store\n", __func__,
 			"Malformed input for");
+		ret = -EINVAL;
 		goto exit;
 	}
 

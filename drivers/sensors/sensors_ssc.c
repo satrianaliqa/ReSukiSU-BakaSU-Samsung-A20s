@@ -87,7 +87,7 @@ static void slpi_load_fw(struct work_struct *slpi_ldr_work)
 	const char *firmware_name = NULL;
 
 	if (!pdev) {
-		dev_err(&pdev->dev, "%s: Platform device null\n", __func__);
+		pr_err("%s: Platform device null\n", __func__);
 		goto fail;
 	}
 
@@ -115,6 +115,7 @@ static void slpi_load_fw(struct work_struct *slpi_ldr_work)
 	if (IS_ERR(priv->pil_h)) {
 		dev_err(&pdev->dev, "%s: pil get failed,\n",
 			__func__);
+		priv->pil_h = NULL;
 		goto fail;
 	}
 
@@ -122,7 +123,10 @@ static void slpi_load_fw(struct work_struct *slpi_ldr_work)
 	return;
 
 fail:
-	dev_err(&pdev->dev, "%s: SLPI image loading failed\n", __func__);
+	if (pdev)
+		dev_err(&pdev->dev, "%s: SLPI image loading failed\n", __func__);
+	else
+		pr_err("%s: SLPI image loading failed\n", __func__);
 }
 
 static void slpi_loader_do(struct platform_device *pdev)
@@ -362,7 +366,8 @@ static int sensors_ssc_probe(struct platform_device *pdev)
 	}
 
 	sns_ctl.dev_class = class_create(THIS_MODULE, CLASS_NAME);
-	if (sns_ctl.dev_class == NULL) {
+	if (IS_ERR(sns_ctl.dev_class)) {
+		ret = PTR_ERR(sns_ctl.dev_class);
 		pr_err("%s: class_create fail.\n", __func__);
 		goto res_err;
 	}

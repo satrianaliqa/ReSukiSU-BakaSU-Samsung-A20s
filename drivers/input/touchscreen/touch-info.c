@@ -1047,8 +1047,8 @@ static ssize_t ini_file_name_store(struct device *dev,
 		tid->p->ini_def_name = NULL;
 		name = "default setting";
 	}
-	mutex_unlock(&ini_name_lock);
 	dev_dbg(dev, "modify ini file name to '%s'\n", name);
+	mutex_unlock(&ini_name_lock);
 
 	return count;
 }
@@ -1059,9 +1059,15 @@ static ssize_t ini_file_name_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
 	struct touch_info_dev *tid = dev_to_tid(dev);
+	ssize_t ret;
 
-	if (tid->p->ini_def_name)
-		return scnprintf(buf, PAGE_SIZE, "%s\n", tid->p->ini_def_name);
+	mutex_lock(&ini_name_lock);
+	if (tid->p->ini_def_name) {
+		ret = scnprintf(buf, PAGE_SIZE, "%s\n", tid->p->ini_def_name);
+		mutex_unlock(&ini_name_lock);
+		return ret;
+	}
+	mutex_unlock(&ini_name_lock);
 
 	get_ini_name(dev, buf, PAGE_SIZE);
 
@@ -1112,7 +1118,11 @@ static ssize_t open_short_test_store(struct device *dev,
 static ssize_t open_short_test_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	int ret = open_short_test(dev, false);
+	int ret;
+
+	mutex_lock(&ini_name_lock);
+	ret = open_short_test(dev, false);
+	mutex_unlock(&ini_name_lock);
 
 	if (ret < 0)
 		return ret;

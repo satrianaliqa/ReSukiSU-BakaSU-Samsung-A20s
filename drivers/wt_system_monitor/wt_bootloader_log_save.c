@@ -79,12 +79,15 @@ static void wt_bootloader_log_print(struct work_struct *work)
 	buf = bootloader_log->start_addr;
 	len = bootloader_log->size;
 
-	if (len >= WT_BOOTLOADER_LOG_HALF_SIZE) {
+	if (len >= WT_BOOTLOADER_LOG_HALF_SIZE ||
+	    (wt_log_buf_cap && len > wt_log_buf_cap)) {
 		printk(KERN_ERR"len > log store size");
 		return;
 	}
 	print_bl_log(buf, len);
 }
+
+static unsigned long wt_log_buf_cap;
 
 static void get_kernel_log_addr_and_size(unsigned long wt_log_addr, unsigned long wt_log_size)
 {
@@ -153,6 +156,7 @@ int wt_bootloader_log_init(void)
 		printk(KERN_ERR"wt_log_addr error!\n");
 		return -1;
 	}
+	wt_log_buf_cap = wt_log_size - sizeof(struct wt_logbuf_info);
 	get_kernel_log_addr_and_size(wt_log_addr, wt_log_size);
 	return 0;
 }

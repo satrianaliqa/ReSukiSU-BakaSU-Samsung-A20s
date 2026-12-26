@@ -274,7 +274,7 @@ static long tzic_ioctl(struct file *file, unsigned int cmd,
 		ret = copy_from_user(&param, (void *)arg, sizeof(param));
 		if (ret) {
 			LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
-			return ret;
+			return -EFAULT;
 		}
 		for (i = OEMFLAG_MIN_FLAG+1; i < OEMFLAG_NUM_OF_FLAG; i++) {
 			param.name = i;
@@ -297,7 +297,7 @@ static long tzic_ioctl(struct file *file, unsigned int cmd,
 		ret = copy_from_user(&param, (void *)arg, sizeof(param));
 		if (ret) {
 			LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
-			return ret;
+			return -EFAULT;
 		}
 		if ((param.name > OEMFLAG_MIN_FLAG) && (param.name < OEMFLAG_NUM_OF_FLAG)) {
 			LOG(KERN_INFO "[oemflag]get_fuse_name : %u\n", param.name);
@@ -314,14 +314,14 @@ static long tzic_ioctl(struct file *file, unsigned int cmd,
 		ret = copy_from_user(&param, (void *)arg, sizeof(param));
 		if (ret) {
 			LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
-			return ret;
+			return -EFAULT;
 		}
 		if ((param.name > OEMFLAG_MIN_FLAG) && (param.name < OEMFLAG_NUM_OF_FLAG)) {
 			LOG(KERN_INFO "[oemflag]set_fuse_name : %u\n", param.name);
 			ret = get_tamper_fuse_cmd_new(param.name);
 			LOG(KERN_INFO "[oemflag]tamper_fuse before = %x\n", ret);
 			LOG(KERN_INFO "[oemflag]ioctl set_fuse\n");
-#ifdef SAMSUNG_PRODUCT_SHIP
+#ifdef CONFIG_SAMSUNG_PRODUCT_SHIP
 			//Qualcomm DRM oemflag only support HLOS_IMG_TAMPER_FUSE
 			if (param.name == OEMFLAG_TZ_DRM) {
 				mutex_lock(&tzic_mutex);
@@ -347,19 +347,19 @@ static long tzic_ioctl(struct file *file, unsigned int cmd,
 	default:
 		LOG(KERN_INFO "[oemflag]default\n");
 		ret = copy_from_user(&param, (void *)arg, sizeof(param));
+		if (ret) {
+			LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
+			return -EFAULT;
+		}
 
 		if (param.func_cmd == IRS_SET_FLAG_VALUE_CMD) {
 			LOG(KERN_INFO "[oemflag]set_fuse\n");
-			if (ret) {
-				LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
-				return ret;
-			}
 			if ((param.name > OEMFLAG_MIN_FLAG) && (param.name < OEMFLAG_NUM_OF_FLAG)) {
 				LOG(KERN_INFO "[oemflag]set_fuse_name : %u\n", param.name);
 				ret = get_tamper_fuse_cmd_new(param.name);
 				LOG(KERN_INFO "[oemflag]tamper_fuse before = %x\n", ret);
 				LOG(KERN_INFO "[oemflag]ioctl set_fuse\n");
-#ifdef SAMSUNG_PRODUCT_SHIP
+#ifdef CONFIG_SAMSUNG_PRODUCT_SHIP
 				//Qualcomm DRM oemflag only support HLOS_IMG_TAMPER_FUSE
 				if (param.name == OEMFLAG_TZ_DRM) {
 					mutex_lock(&tzic_mutex);
@@ -382,10 +382,6 @@ static long tzic_ioctl(struct file *file, unsigned int cmd,
 			}
 		} else if (param.func_cmd == IRS_GET_FLAG_VAL_CMD) {
 			LOG(KERN_INFO "[oemflag]get_fuse\n");
-			if (ret) {
-				LOG(KERN_INFO "[oemflag]ERROR copy from user\n");
-				return ret;
-			}
 			if ((param.name > OEMFLAG_MIN_FLAG) && (param.name < OEMFLAG_NUM_OF_FLAG)) {
 				LOG(KERN_INFO "[oemflag]get_fuse_name : %u\n", param.name);
 				ret = get_tamper_fuse_cmd_new(param.name);
@@ -431,9 +427,9 @@ static int __init tzic_init(void)
 
 	class_dev = device_create(driver_class, NULL, tzic_device_no, NULL,
 			TZIC_DEV);
-	if (!class_dev) {
+	if (IS_ERR(class_dev)) {
+		rc = PTR_ERR(class_dev);
 		LOG(KERN_INFO "class_device_create failed %d", rc);
-		rc = -ENOMEM;
 		goto class_destroy;
 	}
 

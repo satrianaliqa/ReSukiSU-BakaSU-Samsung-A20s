@@ -2197,7 +2197,7 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd, unsigned long
 	case ILITEK_IOCTL_WRAPPER_RW:
 		ILI_DBG("ioctl: wrapper rw\n");
 
-		if (i2c_rw_length > IOCTL_I2C_BUFF || i2c_rw_length == 0) {
+		if (i2c_rw_length > IOCTL_I2C_BUFF || i2c_rw_length < 5) {
 			ILI_ERR("ERROR! i2c_rw_length is is invalid\n");
 			ret = -ENOTTY;
 			break;
@@ -2217,7 +2217,9 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd, unsigned long
 		ILI_DBG("wrap_rlen = %d\n", wrap_rlen);
 		ILI_DBG("wrap_wlen = %d\n", wrap_wlen);
 
-		if (wrap_wlen > IOCTL_I2C_BUFF || wrap_rlen > IOCTL_I2C_BUFF) {
+		if (wrap_wlen > IOCTL_I2C_BUFF - 5 ||
+		    wrap_wlen > i2c_rw_length - 5 ||
+		    wrap_rlen > IOCTL_I2C_BUFF) {
 			ILI_ERR("ERROR! R/W len is largn than ioctl buf\n");
 			ret = -ENOTTY;
 			break;
@@ -2248,10 +2250,12 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd, unsigned long
 		ilits->wrapper(szBuf + 5, wrap_wlen, wrap_rbuf, wrap_rlen, spi_irq, i2c_irq);
 
 		ili_dump_data(szBuf + 5, 8, wrap_wlen, 16, "wrap_wbuf:");
-		ili_dump_data(wrap_rbuf, 8, wrap_rlen, 16, "wrap_rbuf:");
-		if (copy_to_user((u8 *) arg, wrap_rbuf, wrap_rlen)) {
-			ILI_ERR("Failed to copy driver ver to user space\n");
-			ret = -ENOTTY;
+		if (wrap_rlen > 0) {
+			ili_dump_data(wrap_rbuf, 8, wrap_rlen, 16, "wrap_rbuf:");
+			if (copy_to_user((u8 *) arg, wrap_rbuf, wrap_rlen)) {
+				ILI_ERR("Failed to copy driver ver to user space\n");
+				ret = -ENOTTY;
+			}
 		}
 		break;
 	case ILITEK_IOCTL_DDI_WRITE:

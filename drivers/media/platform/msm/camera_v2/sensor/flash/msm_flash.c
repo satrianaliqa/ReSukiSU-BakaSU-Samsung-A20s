@@ -1313,6 +1313,8 @@ static ssize_t store_rear_flash(struct device *dev, struct device_attribute *att
 {
 	int32_t temp = 0;
 	char *pvalue=NULL;
+	if (!my_flash_ctrl)
+		return -ENODEV;
 	temp = simple_strtol(buf, &pvalue, 0);
 	printk("wingtech store_rear_flash : %d", temp);
 	if(temp == flash_level){
