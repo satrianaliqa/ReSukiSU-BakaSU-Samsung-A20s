@@ -29,8 +29,8 @@ Comprehensive guide for AI coding agents working on **`satrianaliqa/ReSukiSU-Bak
 3. Use `.github/workflows/sync-dev-to-main.yml` (manual `workflow_dispatch`, button **`Sync dev → main & Release`**) to merge `dev` → `main` while automatically preserving `main`'s non-debug config.
 4. Pushing to `main` triggers `.github/workflows/kernel-build.yml`, which:
    - Compiles the kernel (`JOBS=4`) and verifies `out/Image.gz-dtb` + built-in modules.
-   - Packages the **AnyKernel3** flashable `.zip` (`A20s-BakaSU-SUSFS-v2.3.0-*.zip`).
-   - Fetches the latest official **`Baka-SU/BakaSU`** ARM64 release APK (`BakaSU_*_arm64-v8a-release.apk`).
+   - Packages the **AnyKernel3** flashable `.zip` (`Samsung-A20s-BakaSU-<ver>-<sha>-flash.zip`).
+   - Fetches the latest official **`Baka-SU/BakaSU`** ARM64 release APK (`*-arm64-v8a-release.apk`).
    - Generates a SLSA build provenance attestation (`actions/attest-build-provenance@v2` → `release-attestation.json`).
    - Publishes a clean GitHub Release with `RELEASE_NOTES.md` (no clutter files).
 
@@ -93,6 +93,13 @@ Hardened WireGuard NEON, SUSFS/VFS hooks, OverlayFS, SELinux, BakaSU compat patc
   - `CONFIG_DEFAULT_BBR=y` (TCP congestion control defaults to `bbr`)
   - `CONFIG_DEFAULT_NOOP=y` (I/O scheduler defaults to `noop`)
 - Note: `99-a20s-tune.sh` is safe for all users, while per-device spoofing scripts (`98-susfs-spoof.sh`, `susfs_fake_cmdline.txt`) are **intentionally excluded** from the repo and AnyKernel3 zip.
+
+### 4.6 Wave 6 Full Audit Remediation
+- **KGSL & FastRPC**: Fixed uninitialized `sg_table` cleanup crash and sparse unbind ordering/split/search bugs in `drivers/gpu/msm/kgsl.c`; removed unsafe `refs == 1` unmap branch, bounded `init->filelen`, and fixed `GETPERF` `hn` heap pointer leak + unlocked UAF in `drivers/char/adsprpc.c`.
+- **SUSFS v2.3.0 & VFS**: Fixed `susfs_add_open_redirect()` post-unlock UAF, `vfs_statfs()` `f_flags == 0`, `lookup_open()` FUSE `atomic_open` & `d_alloc_parallel` bypasses, `readdir`/`compat` `d_hash_and_lookup()` resolution, `open_redirect` fail-open & `uid_scheme` consistency, `SUS_MAP` coverage (`map_files`, `smaps_rollup`, `process_vm_access`), `lock_mount_hash()` -> `read_seqlock_excl()`, and expanded `/proc/kallsyms` hiding + `susfs_` prefixing.
+- **BakaSU 4.9 Compat**: Patched `add_filename_trans()` (`< 5.7`), `selinux_hide_auto.c` lockless `&policydb` reads, `add_type()` OOM rollback, `ksu_selinux_init()` NULL checks, `escape_with_root_profile()` `-EPERM`, `ksu_handle_execve_fail()` cleanup, and silenced `kernel_umount.c` `pr_info` logs.
+- **Drivers & Security**: Fixed QSEECOM ION lifetime / 64-bit SG OOB / DMA double-free / listener loop; `f_hid` unplug panic; `qcedev` bounds/SHA256-HMAC/leak; Knox `xt_domainfilter` & `ncm`; `sch_fq` boot default under `CONFIG_DEFAULT_BBR`; ZRAM races/leaks; Egis `et523`, Ilitek `ili9882n`, `touch-info`, `msm_flash`, `sensors_ssc`, `abov_sar` spam, and minor drivers; backported `CVE-2021-22555` & `CVE-2021-33909`, defaulted `sysctl_unprivileged_bpf_disabled = 1`, and enabled `SLAB_FREELIST_RANDOM`, `SYN_COOKIES`, `BPF_JIT`, and `FORTIFY_SOURCE`.
+- **AnyKernel3 & CI**: Hardened FixBoot against overwriting larger boot images and hardened boot helpers; fixed `daily-upstream-check.yml` BakaSU SHA parsing; restored `dev` triggers, split `kernel-build` / `release` jobs, gated no-op sync releases, verified `4.9.227-perf+` release string, disabled `IKCONFIG_PROC` on `main`, and fixed `weekly-audit.mjs` windowing/grounding/backoff.
 
 ---
 

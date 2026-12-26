@@ -23,7 +23,7 @@ Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly k
 
 ## 📦 Downloads & Releases
 
-- **Kernel Package**: Download flashable zip from the [Releases](https://github.com/) section.
+- **Kernel Package**: Download flashable zip from the [Releases](https://github.com/satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s/releases) section.
 - **Manager App**: Download the latest **BakaSU Manager APK** from the [BakaSU Releases](https://github.com/Baka-SU/BakaSU/releases).
 
 ---
@@ -58,7 +58,7 @@ Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly k
 
 ## 🛠️ Building from Source
 
-Bro, there's Github Actions here.
+Builds are automated via **GitHub Actions** (`.github/workflows/kernel-build.yml`). Push to `dev` or trigger a manual dispatch to compile the kernel and package the AnyKernel3 zip.
 
 ---
 
