@@ -2567,7 +2567,7 @@ static int kgsl_setup_dma_buf(struct kgsl_device *device,
 {
 	int ret = 0;
 	struct scatterlist *s;
-	struct sg_table *sg_table;
+	struct sg_table *sg_table = NULL;
 	struct dma_buf_attachment *attach = NULL;
 	struct kgsl_dma_buf_meta *meta;
 
@@ -2631,7 +2631,8 @@ out:
 		if (!IS_ERR_OR_NULL(attach))
 			dma_buf_detach(dmabuf, attach);
 
-
+		entry->priv_data = NULL;
+		entry->memdesc.sgt = NULL;
 		kfree(meta);
 	}
 
@@ -3639,6 +3640,8 @@ static int _sparse_rm_from_bind_tree(struct kgsl_mem_entry *entry,
 				obj->p_off + (v_offset - obj->v_off) + size,
 				tmp_size - (v_offset - obj->v_off) - size,
 				obj->flags);
+		if (ret)
+			obj->size = tmp_size;
 
 		return ret;
 	}
@@ -3652,27 +3655,29 @@ static struct sparse_bind_object *_find_containing_bind_obj(
 		uint64_t offset, uint64_t size)
 {
 	struct sparse_bind_object *obj = NULL;
+	struct sparse_bind_object *best = NULL;
 	struct rb_node *node = entry->bind_tree.rb_node;
 
 	while (node != NULL) {
 		obj = rb_entry(node, struct sparse_bind_object, node);
 
 		if (offset == obj->v_off) {
+			best = obj;
 			break;
 		} else if (offset < obj->v_off) {
 			if (offset + size > obj->v_off)
-				break;
+				best = obj;
 			node = node->rb_left;
-			obj = NULL;
 		} else if (offset > obj->v_off) {
-			if (offset < obj->v_off + obj->size)
+			if (offset < obj->v_off + obj->size) {
+				best = obj;
 				break;
+			}
 			node = node->rb_right;
-			obj = NULL;
 		}
 	}
 
-	return obj;
+	return best;
 }
 
 /* entry->bind_lock must be held by the caller */
@@ -3741,8 +3746,15 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 		phys_entry = container_of(memdesc, struct kgsl_mem_entry,
 					  memdesc);
 
+		got_phys = kgsl_mem_entry_get(phys_entry);
+		if (!got_phys) {
+			spin_unlock(&virt_entry->bind_lock);
+			return -EINVAL;
+		}
+
 		if (memdesc->cur_bindings < (tmp_size / PAGE_SIZE)) {
 			spin_unlock(&virt_entry->bind_lock);
+			kgsl_mem_entry_put(phys_entry);
 			return -EINVAL;
 		}
 
@@ -3752,15 +3764,14 @@ static long sparse_unbind_range(struct kgsl_sparse_binding_object *obj,
 		if (ret) {
 			memdesc->cur_bindings += tmp_size / PAGE_SIZE;
 			spin_unlock(&virt_entry->bind_lock);
+			kgsl_mem_entry_put(phys_entry);
 			return ret;
 		}
-		got_phys = kgsl_mem_entry_get(phys_entry);
 		spin_unlock(&virt_entry->bind_lock);
 
 		ret = kgsl_mmu_unmap_offset(pt, memdesc,
 				virt_entry->memdesc.gpuaddr, offset, tmp_size);
-		if (got_phys)
-			kgsl_mem_entry_put(phys_entry);
+		kgsl_mem_entry_put(phys_entry);
 		if (ret)
 			return ret;
 

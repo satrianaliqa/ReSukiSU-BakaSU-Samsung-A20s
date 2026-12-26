@@ -2342,10 +2342,12 @@ static int fastrpc_init_process(struct fastrpc_file *fl,
 			return err;
 		}
 
-		if (!init->filelen)
+		if (!init->filelen || init->filelen > PAGE_SIZE - 1) {
+			err = -EINVAL;
 			goto bail;
+		}
 
-		proc_name = kzalloc(init->filelen + 1, GFP_KERNEL);
+		proc_name = kzalloc((size_t)init->filelen + 1, GFP_KERNEL);
 		VERIFY(err, !IS_ERR_OR_NULL(proc_name));
 		if (err)
 			goto bail;
@@ -2834,8 +2836,6 @@ static int fastrpc_internal_munmap_fd(struct fastrpc_file *fl,
 	if (map) {
 		if (map->is_persist) {
 			map->is_persist = false;
-			fastrpc_mmap_free(map, 0);
-		} else if (map->refs == 1) {
 			fastrpc_mmap_free(map, 0);
 		} else {
 			err = -EBUSY;
@@ -3801,7 +3801,7 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int ioctl_num,
 	p.inv.crc = NULL;
 	spin_lock(&fl->hlock);
 	if (fl->file_close == 1) {
-		err = EBADF;
+		err = -EBADF;
 		pr_warn("ADSPRPC: fastrpc_device_release is happening, So not sending any new requests to DSP");
 		spin_unlock(&fl->hlock);
 		goto bail;
@@ -3911,7 +3911,7 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int ioctl_num,
 					param, sizeof(p.perf));
 		if (err)
 			goto bail;
-		p.perf.numkeys = sizeof(struct fastrpc_perf)/sizeof(int64_t);
+		p.perf.numkeys = offsetof(struct fastrpc_perf, hn) / sizeof(int64_t);
 		if (p.perf.keys) {
 			char *keys = PERF_KEYS;
 
@@ -3932,12 +3932,13 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int ioctl_num,
 				}
 			}
 
-			mutex_unlock(&fl->perf_mutex);
-
 			if (fperf) {
 				K_COPY_TO_USER(err, 0, (void *)p.perf.data,
-					fperf, sizeof(*fperf));
+					fperf, offsetof(struct fastrpc_perf, hn));
 			}
+			mutex_unlock(&fl->perf_mutex);
+			if (err)
+				goto bail;
 		}
 		K_COPY_TO_USER(err, 0, param, &p.perf, sizeof(p.perf));
 		if (err)
