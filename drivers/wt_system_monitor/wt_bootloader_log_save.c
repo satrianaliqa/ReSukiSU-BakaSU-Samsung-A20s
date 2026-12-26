@@ -65,6 +65,8 @@ static void print_bl_log(char *buf, unsigned int len)
 	printk(KERN_ERR"Bootloader log end!\n");
 }
 
+static unsigned long wt_log_buf_cap;
+
 static void wt_bootloader_log_print(struct work_struct *work)
 {
 	struct workqueue_bootloader_log *bootloader_log = NULL;
@@ -86,8 +88,6 @@ static void wt_bootloader_log_print(struct work_struct *work)
 	}
 	print_bl_log(buf, len);
 }
-
-static unsigned long wt_log_buf_cap;
 
 static void get_kernel_log_addr_and_size(unsigned long wt_log_addr, unsigned long wt_log_size)
 {
