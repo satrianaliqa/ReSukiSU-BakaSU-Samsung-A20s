@@ -112,6 +112,16 @@ static struct wcnss_prealloc wcnss_allocs[] = {
 	{0, 128 * 1024, NULL},
 };
 
+void wcnss_prealloc_deinit(void)
+{
+	int i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
+		kfree(wcnss_allocs[i].ptr);
+		wcnss_allocs[i].ptr = NULL;
+	}
+}
+
 int wcnss_prealloc_init(void)
 {
 	int i;
@@ -126,16 +136,6 @@ int wcnss_prealloc_init(void)
 	}
 
 	return 0;
-}
-
-void wcnss_prealloc_deinit(void)
-{
-	int i = 0;
-
-	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
-		kfree(wcnss_allocs[i].ptr);
-		wcnss_allocs[i].ptr = NULL;
-	}
 }
 
 #ifdef CONFIG_SLUB_DEBUG
