@@ -48,6 +48,8 @@ Comprehensive guide for AI coding agents working on **`satrianaliqa/ReSukiSU-Bak
 | `ci/check-kernel-image.sh` | Verifies compiled `out/Image.gz-dtb` |
 | `ci/build-anykernel.sh` | Packages AnyKernel3 flashable zip |
 | `anykernel/anykernel.sh` | Flasher script; includes `a20s_install_boot_helpers()` for optional `/data/adb/service.d` helpers |
+| `updater-module/` | Optional notify-only BakaSU/KernelSU updater module (`v2.0.0`, WebUI, `Whats New?`, Remind Later/Skip, kernel & module self-update) |
+| `ci/build-updater-module.sh` | Validates and packages `out/A20s-Smart-Kernel-Updater-module.zip` + `updater-module.meta` for CI releases |
 | `.github/workflows/kernel-build.yml` | Main CI build, attestation, and autonomous release workflow |
 | `.github/workflows/sync-dev-to-main.yml` | Manual autonomous `dev` → `main` merge & release trigger |
 | `.github/workflows/daily-upstream-check.yml` | Daily cron (09:00 WIB) checking `Baka-SU/BakaSU`, `susfs4ksu`, and Samsung kernel upstreams |
