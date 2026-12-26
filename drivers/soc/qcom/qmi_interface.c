@@ -538,6 +538,7 @@ static void clnt_resume_tx_worker(struct work_struct *work)
 			break;
 		msg_id = ((struct qmi_header *)pend_txn->enc_data)->msg_id;
 		kfree(pend_txn->enc_data);
+		pend_txn->enc_data = NULL;
 		if (ret < 0) {
 			pr_err("%s: Sending transaction %d from port %d failed",
 				__func__, pend_txn->txn_id,
@@ -804,6 +805,7 @@ static void clean_txn_info(struct qmi_handle *handle)
 			kfree(pend_txn);
 		} else if (pend_txn->type == QMI_SYNC_TXN) {
 			kfree(pend_txn->enc_data);
+			pend_txn->enc_data = NULL;
 			wake_up(&pend_txn->wait_q);
 		}
 	}
@@ -1051,6 +1053,7 @@ int qmi_send_req_wait(struct qmi_handle *handle,
 
 send_req_wait_err:
 	list_del(&txn_handle->list);
+	kfree(txn_handle->enc_data);
 	kfree(txn_handle);
 	wake_up(&handle->reset_waitq);
 	mutex_unlock(&handle->handle_lock);

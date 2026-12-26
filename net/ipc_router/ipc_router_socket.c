@@ -245,7 +245,7 @@ int msm_ipc_router_bind(struct socket *sock, struct sockaddr *uaddr,
 		return -EPERM;
 	}
 
-	if (!uaddr_len) {
+	if (uaddr_len < (int)sizeof(struct sockaddr_msm_ipc)) {
 		IPC_RTR_ERR("%s: Invalid address length\n", __func__);
 		return -EINVAL;
 	}
@@ -286,7 +286,7 @@ static int ipc_router_connect(struct socket *sock, struct sockaddr *uaddr,
 	if (!sk)
 		return -EINVAL;
 
-	if (uaddr_len <= 0) {
+	if (uaddr_len < (int)sizeof(struct sockaddr_msm_ipc)) {
 		IPC_RTR_ERR("%s: Invalid address length\n", __func__);
 		return -EINVAL;
 	}
@@ -529,6 +529,7 @@ static int msm_ipc_router_ioctl(struct socket *sock,
 			ret = -EFAULT;
 			break;
 		}
+		subsys_req.name[sizeof(subsys_req.name) - 1] = '\0';
 		
 		if (subsys_req.request_id == SUBSYS_RES_REQ)
 			subsys_force_stop((const char *)(subsys_req.name), true);
@@ -553,11 +554,11 @@ static unsigned int msm_ipc_router_poll(struct file *file, struct socket *sock,
 	u32 mask = 0;
 
 	if (!sk)
-		return -EINVAL;
+		return POLLERR | POLLNVAL;
 
 	port_ptr = msm_ipc_sk_port(sk);
 	if (!port_ptr)
-		return -EINVAL;
+		return POLLERR | POLLNVAL;
 
 	poll_wait(file, &port_ptr->port_rx_wait_q, wait);
 
@@ -631,7 +632,9 @@ int unregister_ipcrtr_af_init_notifier(struct notifier_block *nb)
 
 	if (!nb)
 		return -EINVAL;
+	mutex_lock(&ipcrtr_af_init_lock);
 	ret = raw_notifier_chain_unregister(&ipcrtr_af_init_chain, nb);
+	mutex_unlock(&ipcrtr_af_init_lock);
 	return ret;
 }
 EXPORT_SYMBOL(unregister_ipcrtr_af_init_notifier);
