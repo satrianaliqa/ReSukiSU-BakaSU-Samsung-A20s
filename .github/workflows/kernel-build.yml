@@ -128,10 +128,13 @@ jobs:
           PY
           bash -n build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
-            ci/build-anykernel.sh
+            ci/build-anykernel.sh ci/build-updater-module.sh
+          sh -n updater-module/customize.sh updater-module/service.sh \
+            updater-module/action.sh updater-module/uninstall.sh \
+            updater-module/kernel-updater.sh
           shellcheck build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
-            ci/build-anykernel.sh
+            ci/build-anykernel.sh ci/build-updater-module.sh
           node --check .github/scripts/weekly-audit.mjs
 
       - name: Determine release version
@@ -140,6 +143,7 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          PREV_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
           if [ -n "${INPUT_RELEASE_TAG:-}" ]; then
             if ! [[ "$INPUT_RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "Invalid release_tag override: ${INPUT_RELEASE_TAG}" >&2
@@ -147,11 +151,10 @@ jobs:
             fi
             RELEASE_TAG="v${INPUT_RELEASE_TAG#v}"
           else
-            LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-            if [ -z "$LATEST_TAG" ]; then
+            if [ -z "$PREV_TAG" ]; then
               RELEASE_TAG="v1.0.000"
             else
-              VER="${LATEST_TAG#v}"
+              VER="${PREV_TAG#v}"
               MAJOR="${VER%%.*}"
               REST="${VER#*.}"
               MINOR="${REST%%.*}"
@@ -159,9 +162,19 @@ jobs:
               RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
             fi
           fi
+          mkdir -p out
+          if [ -n "$PREV_TAG" ]; then
+            git log --no-merges --format="- %h %s" "${PREV_TAG}..HEAD" > out/WHATS_NEW.md || true
+          else
+            git log --no-merges --format="- %h %s" -n 30 HEAD > out/WHATS_NEW.md || true
+          fi
+          if [ ! -s out/WHATS_NEW.md ]; then
+            echo "- Maintenance & rebuild (${RELEASE_TAG})" > out/WHATS_NEW.md
+          fi
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "Using release tag: ${RELEASE_TAG}"
+          echo "Using release tag: ${RELEASE_TAG} (prev: ${PREV_TAG:-none})"
 
       - name: Configure and compile kernel
         env:
@@ -196,6 +209,9 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: bash ci/build-anykernel.sh out/Image.gz-dtb out/.config out
 
+      - name: Package A20s Smart Kernel Updater module
+        run: bash ci/build-updater-module.sh out
+
       - name: Capture build metadata
         id: meta
         run: |
@@ -214,6 +230,9 @@ jobs:
           if-no-files-found: error
           path: |
             out/Samsung-A20s-*.zip
+            out/A20s-Smart-Kernel-Updater-module.zip
+            out/updater-module.meta
+            out/WHATS_NEW.md
             out/Image.gz-dtb
             out/.config
             out/System.map
@@ -269,19 +288,18 @@ jobs:
           curl -fsSL -L -o "$APK_PATH" "$APK_URL"
           unzip -tq "$APK_PATH"
 
-          # Carry forward latest A20s-Smart-Kernel-Updater.zip from previous release (if available)
+          # Use freshly built A20s-Smart-Kernel-Updater-module.zip from kernel-build job
           UPDATER_PATH=""
-          PREV_UPDATER_URL="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" \
-            | jq -r '[.assets[]? | select(.name == "A20s-Smart-Kernel-Updater.zip")][0].browser_download_url // empty' || true)"
-          if [ -n "${PREV_UPDATER_URL:-}" ]; then
-            if curl -fsSL -L -o out/A20s-Smart-Kernel-Updater.zip "$PREV_UPDATER_URL" && unzip -tq out/A20s-Smart-Kernel-Updater.zip; then
-              UPDATER_PATH="out/A20s-Smart-Kernel-Updater.zip"
-              echo "Carried forward A20s-Smart-Kernel-Updater.zip from latest release"
-            else
-              rm -f out/A20s-Smart-Kernel-Updater.zip
-              echo "Warning: failed to download/verify previous A20s-Smart-Kernel-Updater.zip"
+          UPDATER_MOD_VER=""
+          UPDATER_MOD_CODE=""
+          if [ -s out/A20s-Smart-Kernel-Updater-module.zip ]; then
+            unzip -tq out/A20s-Smart-Kernel-Updater-module.zip
+            UPDATER_PATH="out/A20s-Smart-Kernel-Updater-module.zip"
+            if [ -f out/updater-module.meta ]; then
+              UPDATER_MOD_VER="$(grep -m1 '^UPDATER_MOD_VER=' out/updater-module.meta | cut -d= -f2-)"
+              UPDATER_MOD_CODE="$(grep -m1 '^UPDATER_MOD_CODE=' out/updater-module.meta | cut -d= -f2-)"
             fi
+            echo "Using freshly built A20s-Smart-Kernel-Updater-module.zip (${UPDATER_MOD_VER}, code ${UPDATER_MOD_CODE})"
           fi
 
           {
@@ -290,6 +308,8 @@ jobs:
             echo "apk_path=${APK_PATH}"
             echo "apk_name=${APK_NAME}"
             echo "updater_path=${UPDATER_PATH}"
+            echo "updater_mod_ver=${UPDATER_MOD_VER}"
+            echo "updater_mod_code=${UPDATER_MOD_CODE}"
             echo "bakasu_tag=${BAKASU_TAG}"
             echo "release_tag=${RELEASE_TAG}"
           } >> "$GITHUB_OUTPUT"
@@ -309,6 +329,8 @@ jobs:
           APK_PATH: ${{ steps.release_prep.outputs.apk_path }}
           APK_NAME: ${{ steps.release_prep.outputs.apk_name }}
           UPDATER_PATH: ${{ steps.release_prep.outputs.updater_path }}
+          UPDATER_MOD_VER: ${{ steps.release_prep.outputs.updater_mod_ver }}
+          UPDATER_MOD_CODE: ${{ steps.release_prep.outputs.updater_mod_code }}
           BAKASU_TAG: ${{ steps.release_prep.outputs.bakasu_tag }}
           RELEASE_TAG: ${{ steps.release_prep.outputs.release_tag }}
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
@@ -318,6 +340,10 @@ jobs:
           UPDATER_BULLET=""
           UPDATER_SHA_LINE=""
           ATTEST_BULLET=""
+          WHATS_NEW_TEXT="- Maintenance & rebuild (${RELEASE_TAG})"
+          if [ -s out/WHATS_NEW.md ]; then
+            WHATS_NEW_TEXT="$(cat out/WHATS_NEW.md)"
+          fi
 
           ZIP_SHA="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
           APK_SHA="$(sha256sum "$APK_PATH" | awk '{print $1}')"
@@ -325,8 +351,12 @@ jobs:
           if [ -n "${UPDATER_PATH:-}" ] && [ -s "$UPDATER_PATH" ]; then
             EXTRA_ASSETS+=("$UPDATER_PATH")
             UPDATER_SHA="$(sha256sum "$UPDATER_PATH" | awk '{print $1}')"
-            UPDATER_BULLET="- **\`A20s-Smart-Kernel-Updater.zip\`** — Autonomous KernelSU/BakaSU module for auto-checking & flashing future releases (detects exact version + SHA from \`/proc/version\`)."
-            UPDATER_SHA_LINE="${UPDATER_SHA}  A20s-Smart-Kernel-Updater.zip"
+            UPDATER_LABEL=""
+            if [ -n "${UPDATER_MOD_VER:-}" ] && [ -n "${UPDATER_MOD_CODE:-}" ]; then
+              UPDATER_LABEL=" (\`${UPDATER_MOD_VER}\`, code \`${UPDATER_MOD_CODE}\`)"
+            fi
+            UPDATER_BULLET="- **\`A20s-Smart-Kernel-Updater-module.zip\`** — Optional BakaSU/KernelSU notify-only updater module${UPDATER_LABEL} with WebUI, \`Whats New?\` viewer, Remind Later / Skip, and kernel/module self-update."
+            UPDATER_SHA_LINE="${UPDATER_SHA}  A20s-Smart-Kernel-Updater-module.zip"
           fi
           if [ -n "${BUNDLE_PATH:-}" ] && [ -s "$BUNDLE_PATH" ]; then
             cp "$BUNDLE_PATH" out/release-attestation.json
@@ -339,6 +369,15 @@ jobs:
           ## Overview & Compatibility
           Production (non-debug) Linux **4.9.227** kernel for **Samsung Galaxy A20s** (\`SM-A207F\` / \`SM-A207M\` / \`SM-A2070\`, SDM450/MSM8953), based on Samsung OSRC \`A207FXXS5CWF1\`. Compatible with **One UI 3.1 (Android 11)** as well as Custom ROMs and GSIs.
 
+          ---
+
+          ## Whats New?
+          EOF
+            printf '%s\n' "$WHATS_NEW_TEXT"
+            cat <<EOF
+
+          ---
+
           ## Included Assets
           - **\`${ZIP_NAME}\`** — Smart **AnyKernel3** flashable kernel zip (auto-patches \`SignerVer02\` / AVB footer & bundles universal helpers).
           - **\`${APK_NAME}\`** — Official, unmodified **BakaSU Manager (ARM64)** from upstream [\`Baka-SU/BakaSU\` \`${BAKASU_TAG}\`](https://github.com/Baka-SU/BakaSU/releases/tag/${BAKASU_TAG}) (pinned kernel commit \`477ae3f9\`).
@@ -349,22 +388,26 @@ jobs:
           - **\`Source code (zip)\` / \`Source code (tar.gz)\`** — Automatically generated by GitHub.
 
           ## Key Features & Defaults
-          - **Root & Stealth:** BakaSU (ReSukiSU) + **SUSFS v2.3.0** (non-debug build, \`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\`, logging disabled, \`/proc/config.gz\` disabled).
-          - **Networking:** Built-in **WireGuard** (ARM64 NEON hardened), default TCP congestion control **BBR** + **FQ** qdisc from boot.
+          - **Root & Stealth:** BakaSU (ReSukiSU) + **SUSFS v2.3.0** (non-debug build, \`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\`, logging disabled).
+          - **Networking:** Built-in **WireGuard** (ARM64 NEON hardened), default TCP congestion control **BBR** + **FQ** qdisc.
           - **Storage & Memory:** Default eMMC I/O scheduler **NOOP**, **OverlayFS**, **ZRAM** (ZSTD/LZ4), ZRAM-friendly VM defaults.
           - **Smart AnyKernel3 Installer:**
-            - Automatically applies the Samsung **\`SignerVer02\`** fix with boot-image size validation (prevents *Secure Check Fail: boot*).
-            - Automatically installs a **Keymaster 4.0 HMAC** helper that runs **only if FBE encryption is disabled** (\`ro.crypto.state != encrypted\`).
-            - Automatically installs a universal **\`/data/adb/post-fs-data.d/15-cnss-sepolicy.sh\`** helper that patches missing \`wcnss_service\` \`wifi_vendor_wpa_socket\` rules before \`cnss-daemon\` starts (eliminating the stock ~42% CPU \`ENOTSOCK\` spinloop & SELinux AVC flood).
+            - Automatically applies the Samsung **\`SignerVer02\`** fix (prevents *Secure Check Fail: boot*).
+            - Automatically installs a **Keymaster 4.0 HMAC** helper that runs **only if FBE encryption is disabled** (\`ro.crypto.state != encrypted\`), keeping Fingerprint & Face Unlock working on decrypted devices without affecting stock encrypted setups.
+            - Automatically installs a **\`15-cnss-sepolicy.sh\`** post-fs-data helper that patches missing \`wcnss_service\` \`wifi_vendor_wpa_socket\` SELinux rules before \`cnss-daemon\` starts (eliminating the stock ~42% CPU \`ENOTSOCK\` spinloop & AVC denial flood).
             - Automatically applies universal A20s runtime tuning (\`fq\` + \`bbr\`, \`noop\`, \`read_ahead_kb=128\`, ZRAM VM sysctls).
 
-          ## Stability & Security Hardening (Waves 1–6.5)
-          - Fixed Wave 2 regressions in KGSL (\`sg_table\` uninitialized cleanup) & FastRPC (\`adsprpc\` \`MUNMAP_FD\` UAF, \`init->filelen\` overflow, \`GETPERF\` heap pointer leak).
-          - Hardened SUSFS v2.3.0 & VFS hooks (\`open_redirect\` UAF, \`vfs_statfs\` \`f_flags\`, \`lookup_open\` FUSE/race bypass, \`readdir\` dcache lookup, \`lock_mount_hash\` -> \`read_seqlock_excl\`, \`/proc/kallsyms\` hiding).
-          - Patched BakaSU 4.9 compat (\`add_filename_trans\`, lockless \`&policydb\` UAF, \`add_type\` OOM, silent \`ksu_handle_umount\`).
-          - Hardened QSEECOM, USB HID gadget, QCEdev, Knox \`xt_domainfilter\`/\`ncm\`, ZRAM, Egis \`et523\`, Ilitek \`ili9882n\`, \`touch-info\`, \`msm_flash\`, \`sensors_ssc\`, and backported \`CVE-2021-22555\` & \`CVE-2021-33909\`.
-          - **Wave 6.5 (Qualcomm CNSS/WCNSS & Prod Build):** Hardened \`wcnss_wlan\`, \`wcnss_vreg\`, \`cnss_utils\`, \`cnss_nl\` (\`cld80211_cb_sem\` unload UAF fix), \`cnss_prealloc\`, \`ipc_router_socket\`, \`qmi_interface\`, \`icnss\`, and fixed \`sdfat_debug_warn_on\` stub when \`CONFIG_SDFAT_DEBUG\` is disabled.
-          - Disabled unprivileged eBPF by default and enabled \`SLAB_FREELIST_RANDOM\`, \`SYN_COOKIES\`, \`BPF_JIT\`, and \`FORTIFY_SOURCE\`.
+          ---
+
+          ## Quick Installation Guide
+          1. Unlocked bootloader, working **TWRP** or **OrangeFox** recovery, and a **full backup of your \`boot\` partition**.
+          2. Boot into TWRP/OrangeFox → **Install** → select **\`${ZIP_NAME}\`** → swipe to flash.
+          3. Tap **Reboot System**. (No separate \`fixboot.zip\` needed \`SignerVer02\` is handled automatically.)
+          4. Install **\`${APK_NAME}\`** (official APK from [\`Baka-SU/BakaSU\`](https://github.com/Baka-SU/BakaSU/releases/tag/${BAKASU_TAG})).
+
+          ## Note
+             - If your device uses **FBE disabled** (\`ro.crypto.state=unsupported\`), the bundled \`10-keymaster-hmac.sh\` helper completes Keymaster 4.0 HMAC agreement on boot automatically so Fingerprint & Face Unlock work.
+             - If you use SUSFS userspace tools, use **\`ksu_susfs\` v2.3.0** (v1.5.x is incompatible with the v2.3.0 kernel ABI).
 
           ## Verification
           \`\`\`text
@@ -384,7 +427,7 @@ jobs:
           gh release create "$RELEASE_TAG" \
             --repo "${GITHUB_REPOSITORY}" \
             --target main \
-            --title "${RELEASE_TAG} — Samsung Galaxy A20s (SM-A207F) | Linux 4.9.227 + BakaSU + SUSFS v2.3.0" \
+            --title "${RELEASE_TAG}" \
             --notes-file out/RELEASE_NOTES.md \
             "$ZIP_PATH" \
             "$APK_PATH" \

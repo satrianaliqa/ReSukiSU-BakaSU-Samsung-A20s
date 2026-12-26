@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>A20s Smart Kernel Updater</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --card: #161b22;
+    --card2: #1c222b;
+    --border: #2a313c;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 16px 14px 40px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  header .sub {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--card2);
+    color: var(--muted);
+  }
+  .pill.ok { color: var(--ok); border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.1); }
+  .pill.upd { color: #60a5fa; border-color: rgba(59,130,246,.45); background: rgba(59,130,246,.14); }
+  .pill.warn { color: var(--warn); border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.1); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    margin-bottom: 8px;
+  }
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 0;
+    font-size: 13px;
+    border-bottom: 1px solid rgba(42,49,60,.5);
+  }
+  .kv:last-child { border-bottom: none; }
+  .kv span:first-child { color: var(--muted); }
+  .kv code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .btns.three {
+    grid-template-columns: 1fr 1fr 1fr;
+  }
+  button {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card2);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  button.primary:disabled, button:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+  }
+  button.full { grid-column: 1 / -1; }
+  button.warn { border-color: rgba(245,158,11,.45); color: var(--warn); }
+  button.ghost { background: transparent; color: var(--muted); }
+  #whatsNew {
+    max-height: 290px;
+    overflow-y: auto;
+    font-size: 12.5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  #statusBox {
+    display: none;
+    padding: 10px 12px;
+    border-radius: 10px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    border: 1px solid var(--border);
+    background: var(--card2);
+  }
+  #statusBox.show { display: block; }
+  #statusBox.err { border-color: rgba(239,68,68,.5); color: #fca5a5; }
+  #statusBox.ok { border-color: rgba(34,197,94,.45); color: #86efac; }
+  pre#logs {
+    display: none;
+    margin: 8px 0 0;
+    max-height: 200px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: pre-wrap;
+  }
+  pre#logs.show { display: block; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>A20s Kernel Updater</h1>
+      <div class="sub">Notify-Only &bull; GitHub Releases</div>
+    </div>
+    <span id="batPill" class="pill">--%</span>
+  </header>
+
+  <div id="statusBox"></div>
+
+  <div class="card">
+    <div class="row">
+      <div class="card-title" style="margin:0">Kernel Status</div>
+      <span id="kBadge" class="pill">Checking...</span>
+    </div>
+    <div style="margin-top:8px">
+      <div class="kv"><span>Active</span><code id="kActive">-</code></div>
+      <div class="kv"><span>Latest Release</span><code id="kLatest">-</code></div>
+      <div class="kv"><span>Release Date</span><code id="kDate">-</code></div>
+      <div class="kv"><span>Asset Size</span><code id="kSize">-</code></div>
+    </div>
+    <div class="btns">
+      <button id="btnCheck" class="full" onclick="refreshAll(true)">Check Latest Release</button>
+      <button id="btnUpdateKernel" class="primary full" disabled onclick="doUpdateKernel()">Update Kernel (Reboot TWRP)</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="card-title" style="margin:0">Updater Module</div>
+      <span id="mBadge" class="pill">Checking...</span>
+    </div>
+    <div style="margin-top:8px">
+      <div class="kv"><span>Installed</span><code id="mActive">-</code></div>
+      <div class="kv"><span>Latest</span><code id="mLatest">-</code></div>
+      <div class="kv"><span>Asset Size</span><code id="mSize">-</code></div>
+    </div>
+    <div class="btns">
+      <button id="btnUpdateModule" class="primary full" disabled onclick="doUpdateModule()">Self-Update Updater Module</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <div class="card-title" style="margin:0">Whats New? (Latest)</div>
+      <span id="skipPill" class="pill" style="display:none"></span>
+    </div>
+    <div id="whatsNew">Memuat daftar perubahan dari GitHub Releases...</div>
+    <div class="btns three">
+      <button class="warn" onclick="doSnooze()">Remind Later</button>
+      <button onclick="doSkip()">No / Skip</button>
+      <button class="ghost" onclick="doResetSkip()">Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="card-title" style="margin:0">Diagnostics & Logs</div>
+      <button style="width:auto;padding:5px 10px;font-size:12px" onclick="toggleLogs()">Show / Hide</button>
+    </div>
+    <pre id="logs"></pre>
+  </div>
+
+<script>
+const SCRIPT = "/data/adb/modules/a20s-kernel-updater/kernel-updater.sh";
+let state = null;
+let busy = false;
+
+function runShell(cmd) {
+  return new Promise((resolve, reject) => {
+    if (typeof ksu === "undefined" || typeof ksu.exec !== "function") {
+      reject(new Error("BakaSU/KernelSU WebUI bridge tidak tersedia."));
+      return;
+    }
+    const cb = "cb_" + Date.now() + "_" + Math.floor(Math.random() * 1e6);
+    window[cb] = (errno, stdout, stderr) => {
+      delete window[cb];
+      resolve({ errno, stdout: stdout || "", stderr: stderr || "" });
+    };
+    try {
+      ksu.exec(cmd, "{}", cb);
+    } catch (e) {
+      delete window[cb];
+      reject(e);
+    }
+  });
+}
+
+function setBanner(msg, kind) {
+  const box = document.getElementById("statusBox");
+  box.textContent = msg;
+  box.className = "show" + (kind ? " " + kind : "");
+}
+
+function fmtBytes(b) {
+  const n = Number(b);
+  if (!n || n <= 0) return "-";
+  return (n / (1024 * 1024)).toFixed(2) + " MiB";
+}
+
+function render(s) {
+  state = s;
+  const batEl = document.getElementById("batPill");
+  batEl.textContent = s.batteryLevel + "%" + (s.batteryCharging ? " ⚡" : "");
+  batEl.className = "pill " + (s.batteryLevel < 20 && !s.batteryCharging ? "warn" : "ok");
+
+  document.getElementById("kActive").textContent =
+    s.runningVer ? (s.runningVer + " (" + s.runningSha + ")") : s.kernelRelease;
+  document.getElementById("kLatest").textContent = s.latestTag || "-";
+  document.getElementById("kDate").textContent =
+    s.publishedAt ? s.publishedAt.replace("T", " ").replace("Z", " UTC") : "-";
+  document.getElementById("kSize").textContent = fmtBytes(s.kernelAssetSize);
+
+  const kb = document.getElementById("kBadge");
+  const btnK = document.getElementById("btnUpdateKernel");
+  if (s.kernelUpdateAvail) {
+    kb.textContent = "Update Available";
+    kb.className = "pill upd";
+    btnK.textContent = "Update Kernel to " + s.latestTag;
+    btnK.disabled = busy;
+  } else {
+    kb.textContent = s.latestTag ? "Up to date" : "Unknown";
+    kb.className = s.latestTag ? "pill ok" : "pill";
+    btnK.textContent = "Kernel Already Latest";
+    btnK.disabled = true;
+  }
+
+  document.getElementById("mActive").textContent =
+    s.installedModVer + " (code " + s.installedModCode + ")";
+  document.getElementById("mLatest").textContent =
+    s.latestModVer ? (s.latestModVer + " (code " + s.latestModCode + ")") : "-";
+  document.getElementById("mSize").textContent = fmtBytes(s.moduleAssetSize);
+
+  const mb = document.getElementById("mBadge");
+  const btnM = document.getElementById("btnUpdateModule");
+  if (s.moduleUpdateAvail) {
+    mb.textContent = "Update Available";
+    mb.className = "pill upd";
+    btnM.textContent = "Self-Update Module to " + s.latestModVer;
+    btnM.disabled = busy;
+  } else {
+    mb.textContent = s.latestModVer ? "Up to date" : "Not in release";
+    mb.className = s.latestModVer ? "pill ok" : "pill";
+    btnM.textContent = "Module Already Latest";
+    btnM.disabled = true;
+  }
+
+  const sp = document.getElementById("skipPill");
+  if (s.isSkipped) {
+    sp.style.display = "inline-block";
+    sp.textContent = "Skipped";
+    sp.className = "pill warn";
+  } else if (s.isSnoozed) {
+    sp.style.display = "inline-block";
+    sp.textContent = "Snoozed 24h";
+    sp.className = "pill warn";
+  } else {
+    sp.style.display = "none";
+  }
+
+  document.getElementById("whatsNew").textContent =
+    (s.whatsNew && s.whatsNew.trim()) ? s.whatsNew : "(Tidak ada catatan Whats New pada release ini.)";
+}
+
+function setBusy(v) {
+  busy = v;
+  document.getElementById("btnCheck").disabled = v;
+  if (state) render(state);
+}
+
+async function refreshAll(fetchRemote) {
+  setBusy(true);
+  if (fetchRemote) setBanner("Mengambil data release terbaru dari GitHub...");
+  try {
+    const arg = fetchRemote ? "status-json --refresh" : "status-json";
+    const r = await runShell("sh " + SCRIPT + " " + arg);
+    if (r.errno !== 0 || !r.stdout.trim()) {
+      setBanner("Gagal membaca status: " + (r.stderr || r.stdout), "err");
+    } else {
+      render(JSON.parse(r.stdout));
+      if (fetchRemote) setBanner("Data release terbaru berhasil dimuat.", "ok");
+    }
+  } catch (e) {
+    setBanner("Error: " + e.message, "err");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function doUpdateKernel() {
+  if (!state || !state.kernelUpdateAvail) return;
+  let msg = "Download, verifikasi SHA256, lalu reboot ke TWRP untuk flash kernel " + state.latestTag + "?";
+  if (state.batteryLevel < 20 && !state.batteryCharging) {
+    msg = "PERINGATAN: Baterai " + state.batteryLevel + "% (< 20%). " + msg;
+  }
+  if (!confirm(msg)) return;
+  setBusy(true);
+  setBanner("Mengunduh & memverifikasi kernel " + state.latestTag + "... Mohon tunggu, HP akan reboot ke TWRP jika lolos verifikasi.");
+  try {
+    const r = await runShell("sh " + SCRIPT + " update-kernel");
+    if (r.errno !== 0) {
+      setBanner("Update kernel gagal: " + (r.stderr || r.stdout), "err");
+      setBusy(false);
+    }
+  } catch (e) {
+    setBanner("Error: " + e.message, "err");
+    setBusy(false);
+  }
+}
+
+async function doUpdateModule() {
+  if (!state || !state.moduleUpdateAvail) return;
+  if (!confirm("Download & pasang updater module " + state.latestModVer + " sekarang? (Perlu reboot setelah selesai agar versi baru aktif.)")) return;
+  setBusy(true);
+  setBanner("Mengunduh & memasang updater module " + state.latestModVer + "...");
+  try {
+    const r = await runShell("sh " + SCRIPT + " update-module");
+    if (r.errno === 0) {
+      setBanner("Self-update modul berhasil! Silakan reboot HP untuk mengaktifkan versi baru.", "ok");
+    } else {
+      setBanner("Self-update modul gagal: " + (r.stderr || r.stdout), "err");
+    }
+  } catch (e) {
+    setBanner("Error: " + e.message, "err");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function doSnooze() {
+  await runShell("sh " + SCRIPT + " snooze 86400");
+  setBanner("Pengingat ditunda 24 jam (Remind Later).", "ok");
+  refreshAll(false);
+}
+
+async function doSkip() {
+  await runShell("sh " + SCRIPT + " skip");
+  setBanner("Versi ini dilewati — tidak akan muncul notifikasi sampai ada release lebih baru.", "ok");
+  refreshAll(false);
+}
+
+async function doResetSkip() {
+  await runShell("sh " + SCRIPT + " unskip");
+  setBanner("Daftar skip & snooze dibersihkan.", "ok");
+  refreshAll(false);
+}
+
+async function toggleLogs() {
+  const el = document.getElementById("logs");
+  if (el.classList.contains("show")) {
+    el.classList.remove("show");
+    return;
+  }
+  const r = await runShell("sh " + SCRIPT + " logs 60");
+  el.textContent = r.stdout || "(kosong)";
+  el.classList.add("show");
+}
+
+refreshAll(true);
+</script>
+</body>
+</html>
