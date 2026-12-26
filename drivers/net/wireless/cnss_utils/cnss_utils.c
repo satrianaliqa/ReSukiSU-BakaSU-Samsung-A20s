@@ -49,6 +49,8 @@ static struct cnss_utils_priv {
 	struct mutex unsafe_channel_list_lock;
 	/* generic spin-lock for dfs_nol info */
 	spinlock_t dfs_nol_info_lock;
+	/* generic mutex for MAC address storage */
+	struct mutex mac_addr_lock;
 	int driver_load_cnt;
 	struct cnss_wlan_mac_addr wlan_mac_addr;
 	struct cnss_wlan_mac_addr wlan_der_mac_addr;
@@ -207,7 +209,7 @@ static int set_wlan_mac_address(const u8 *mac_list, const uint32_t len,
 	int iter;
 	u8 *temp = NULL;
 
-	if (!priv)
+	if (!priv || !mac_list)
 		return -EINVAL;
 
 	if (len == 0 || (len % ETH_ALEN) != 0) {
@@ -222,6 +224,7 @@ static int set_wlan_mac_address(const u8 *mac_list, const uint32_t len,
 		return -EINVAL;
 	}
 
+	mutex_lock(&priv->mac_addr_lock);
 	if (type == CNSS_MAC_PROVISIONED)
 		addr = &priv->wlan_mac_addr;
 	else
@@ -230,6 +233,7 @@ static int set_wlan_mac_address(const u8 *mac_list, const uint32_t len,
 	if (addr->no_of_mac_addr_set) {
 		pr_err("WLAN MAC address is already set, num %d type %d\n",
 		       addr->no_of_mac_addr_set, type);
+		mutex_unlock(&priv->mac_addr_lock);
 		return 0;
 	}
 
@@ -243,6 +247,7 @@ static int set_wlan_mac_address(const u8 *mac_list, const uint32_t len,
 			 temp[0], temp[1], temp[2],
 			 temp[3], temp[4], temp[5]);
 	}
+	mutex_unlock(&priv->mac_addr_lock);
 	return 0;
 }
 
@@ -264,10 +269,15 @@ static u8 *get_wlan_mac_address(struct device *dev,
 {
 	struct cnss_utils_priv *priv = cnss_utils_priv;
 	struct cnss_wlan_mac_addr *addr = NULL;
+	u8 *ret = NULL;
+
+	if (!num)
+		return NULL;
 
 	if (!priv)
 		goto out;
 
+	mutex_lock(&priv->mac_addr_lock);
 	if (type == CNSS_MAC_PROVISIONED)
 		addr = &priv->wlan_mac_addr;
 	else
@@ -275,10 +285,13 @@ static u8 *get_wlan_mac_address(struct device *dev,
 
 	if (!addr->no_of_mac_addr_set) {
 		pr_err("WLAN MAC address is not set, type %d\n", type);
+		mutex_unlock(&priv->mac_addr_lock);
 		goto out;
 	}
 	*num = addr->no_of_mac_addr_set;
-	return &addr->mac_addr[0][0];
+	ret = &addr->mac_addr[0][0];
+	mutex_unlock(&priv->mac_addr_lock);
+	return ret;
 
 out:
 	*num = 0;
@@ -329,15 +342,16 @@ static ssize_t cnss_utils_mac_write(struct file *fp,
 		((struct seq_file *)fp->private_data)->private;
 	char buf[128];
 	char *input, *mac_type, *mac_address;
-	u8 *dest_mac;
+	struct cnss_wlan_mac_addr *target;
+	u8 mac_buf[MAX_NO_OF_MAC_ADDR * ETH_ALEN];
 	u8 val;
 	const char *delim = " \n";
-	size_t len = 0;
+	size_t len = 0, n_bytes, i;
 	char temp[3] = "";
 
 	len = min_t(size_t, count, sizeof(buf) - 1);
 	if (copy_from_user(buf, user_buf, len))
-		return -EINVAL;
+		return -EFAULT;
 	buf[len] = '\0';
 
 	input = buf;
@@ -366,24 +380,28 @@ static ssize_t cnss_utils_mac_write(struct file *fp,
 	}
 
 	if (!strcmp("provisioned", mac_type)) {
-		dest_mac = &priv->wlan_mac_addr.mac_addr[0][0];
-		priv->wlan_mac_addr.no_of_mac_addr_set = len / (ETH_ALEN * 2);
+		target = &priv->wlan_mac_addr;
 	} else if (!strcmp("derived", mac_type)) {
-		dest_mac = &priv->wlan_der_mac_addr.mac_addr[0][0];
-		priv->wlan_der_mac_addr.no_of_mac_addr_set =
-			len / (ETH_ALEN * 2);
+		target = &priv->wlan_der_mac_addr;
 	} else {
 		pr_err("Invalid MAC address type %s\n", mac_type);
 		return -EINVAL;
 	}
 
-	while (len--) {
+	n_bytes = len / 2;
+	for (i = 0; i < n_bytes; i++) {
 		temp[0] = *mac_address++;
 		temp[1] = *mac_address++;
 		if (kstrtou8(temp, 16, &val))
 			return -EINVAL;
-		*dest_mac++ = val;
+		mac_buf[i] = val;
 	}
+
+	mutex_lock(&priv->mac_addr_lock);
+	memcpy(&target->mac_addr[0][0], mac_buf, n_bytes);
+	target->no_of_mac_addr_set = n_bytes / ETH_ALEN;
+	mutex_unlock(&priv->mac_addr_lock);
+
 	return count;
 }
 
@@ -394,6 +412,7 @@ static int cnss_utils_mac_show(struct seq_file *s, void *data)
 	struct cnss_utils_priv *priv = s->private;
 	struct cnss_wlan_mac_addr *addr = NULL;
 
+	mutex_lock(&priv->mac_addr_lock);
 	addr = &priv->wlan_mac_addr;
 	if (addr->no_of_mac_addr_set) {
 		seq_puts(s, "\nProvisioned MAC addresseses\n");
@@ -415,6 +434,7 @@ static int cnss_utils_mac_show(struct seq_file *s, void *data)
 				   mac[3], mac[4], mac[5]);
 		}
 	}
+	mutex_unlock(&priv->mac_addr_lock);
 
 	return 0;
 }
@@ -440,8 +460,8 @@ static int cnss_utils_debugfs_create(struct cnss_utils_priv *priv)
 
 	root_dentry = debugfs_create_dir("cnss_utils", NULL);
 
-	if (IS_ERR(root_dentry)) {
-		ret = PTR_ERR(root_dentry);
+	if (IS_ERR_OR_NULL(root_dentry)) {
+		ret = root_dentry ? PTR_ERR(root_dentry) : -ENOMEM;
 		pr_err("Unable to create debugfs %d\n", ret);
 		goto out;
 	}
@@ -464,6 +484,7 @@ static int __init cnss_utils_init(void)
 
 	mutex_init(&priv->unsafe_channel_list_lock);
 	spin_lock_init(&priv->dfs_nol_info_lock);
+	mutex_init(&priv->mac_addr_lock);
 	cnss_utils_debugfs_create(priv);
 	cnss_utils_priv = priv;
 
@@ -472,6 +493,11 @@ static int __init cnss_utils_init(void)
 
 static void __exit cnss_utils_exit(void)
 {
+	if (!cnss_utils_priv)
+		return;
+
+	debugfs_remove_recursive(cnss_utils_priv->root_dentry);
+	kfree(cnss_utils_priv->dfs_nol_info.dfs_nol_info);
 	kfree(cnss_utils_priv);
 	cnss_utils_priv = NULL;
 }

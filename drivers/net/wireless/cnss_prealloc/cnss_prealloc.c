@@ -119,8 +119,10 @@ int wcnss_prealloc_init(void)
 	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
 		wcnss_allocs[i].occupied = 0;
 		wcnss_allocs[i].ptr = kmalloc(wcnss_allocs[i].size, GFP_KERNEL);
-		if (!wcnss_allocs[i].ptr)
+		if (!wcnss_allocs[i].ptr) {
+			wcnss_prealloc_deinit();
 			return -ENOMEM;
+		}
 	}
 
 	return 0;
@@ -161,7 +163,7 @@ void *wcnss_prealloc_get(size_t size)
 
 	spin_lock_irqsave(&alloc_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
-		if (wcnss_allocs[i].occupied)
+		if (wcnss_allocs[i].occupied || !wcnss_allocs[i].ptr)
 			continue;
 
 		if (wcnss_allocs[i].size >= size) {
@@ -183,6 +185,9 @@ int wcnss_prealloc_put(void *ptr)
 	int i = 0;
 	unsigned long flags;
 
+	if (!ptr)
+		return 0;
+
 	spin_lock_irqsave(&alloc_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
 		if (wcnss_allocs[i].ptr == ptr) {
@@ -201,7 +206,9 @@ EXPORT_SYMBOL(wcnss_prealloc_put);
 void wcnss_prealloc_check_memory_leak(void)
 {
 	int i, j = 0;
+	unsigned long flags;
 
+	spin_lock_irqsave(&alloc_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
 		if (!wcnss_allocs[i].occupied)
 			continue;
@@ -215,6 +222,7 @@ void wcnss_prealloc_check_memory_leak(void)
 		       wcnss_allocs[i].size, wcnss_allocs[i].ptr);
 		print_stack_trace(&wcnss_allocs[i].trace, 1);
 	}
+	spin_unlock_irqrestore(&alloc_lock, flags);
 }
 #else
 void wcnss_prealloc_check_memory_leak(void) {}
@@ -224,7 +232,9 @@ EXPORT_SYMBOL(wcnss_prealloc_check_memory_leak);
 int wcnss_pre_alloc_reset(void)
 {
 	int i, n = 0;
+	unsigned long flags;
 
+	spin_lock_irqsave(&alloc_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(wcnss_allocs); i++) {
 		if (!wcnss_allocs[i].occupied)
 			continue;
@@ -232,6 +242,7 @@ int wcnss_pre_alloc_reset(void)
 		wcnss_allocs[i].occupied = 0;
 		n++;
 	}
+	spin_unlock_irqrestore(&alloc_lock, flags);
 
 	return n;
 }
@@ -307,10 +318,11 @@ static int __init wcnss_pre_alloc_init(void)
 		pr_err("%s: Failed to create debugfs dir\n", __func__);
 	} else if (IS_ERR_OR_NULL(debugfs_create_file(
 			PRE_ALLOC_DEBUGFS_FILE_OBJ,
-			0644, debug_base, NULL,
+			0444, debug_base, NULL,
 			&prealloc_memory_stats_fops))) {
 		pr_err("%s: Failed to create debugfs file\n", __func__);
 		debugfs_remove_recursive(debug_base);
+		debug_base = NULL;
 	}
 
 	return ret;
