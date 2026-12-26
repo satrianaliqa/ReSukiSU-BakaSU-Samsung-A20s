@@ -23,6 +23,9 @@ test -n "$MOD_VER"
 [[ "$MOD_CODE" =~ ^[0-9]+$ ]]
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+OUT_ZIP="${OUT_DIR}/${ZIP_NAME}"
+OUT_META="${OUT_DIR}/updater-module.meta"
 rm -f "$OUT_ZIP" "$OUT_META"
 
 STAGE="$(mktemp -d)"
