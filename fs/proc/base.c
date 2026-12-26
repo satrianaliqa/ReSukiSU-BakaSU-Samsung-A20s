@@ -1895,7 +1895,7 @@ static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
 		return -ENOMEM;
 
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-	if (SUSFS_IS_INODE_OPEN_REDIRECT(d_backing_inode(path->dentry))) {
+	if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(d_backing_inode(path->dentry))) {
 		if (!susfs_open_redirect_spoof_do_proc_readlink(d_backing_inode(path->dentry),
 					tmp, buflen)) {
 			len = strlen(tmp);
@@ -2372,6 +2372,11 @@ static struct dentry *proc_map_files_lookup(struct inode *dir,
 	vma = find_exact_vma(mm, vm_start, vm_end);
 	if (!vma)
 		goto out_no_vma;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+		goto out_no_vma;
+#endif
 
 	if (vma->vm_file)
 		result = proc_map_files_instantiate(dir, dentry, task,

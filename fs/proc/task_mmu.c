@@ -401,7 +401,7 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma, int is_pid)
 	if (file) {
 		struct inode *inode = file_inode(vma->vm_file);
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-		if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
+		if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode)) {
 			char *spoofed_redirected_name = NULL;
 			int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
 			int ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev,
@@ -582,6 +582,9 @@ struct mem_size_stats {
 	unsigned long shared_hugetlb;
 	unsigned long private_hugetlb;
 	unsigned long first_vma_start;
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	unsigned long last_vma_end;
+#endif
 	u64 pss;
 	u64 pss_locked;
 	u64 swap_pss;
@@ -908,6 +911,10 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 		mss->first_vma_start = vma->vm_start;
 		mss->first = false;
 	}
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (rollup_mode)
+		mss->last_vma_end = vma->vm_end;
+#endif
 
 	smaps_walk.private = mss;
 
@@ -946,10 +953,21 @@ skip_walk_page_vma:
 	if (!rollup_mode) {
 		show_map_vma(m, vma, is_pid);
 	} else if (last_vma) {
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		if (mss->first) {
+			ret = SEQ_SKIP;
+		} else {
+			show_vma_header_prefix(
+				m, mss->first_vma_start, mss->last_vma_end, 0, 0, 0, 0);
+			seq_pad(m, ' ');
+			seq_puts(m, "[rollup]\n");
+		}
+#else
 		show_vma_header_prefix(
 			m, mss->first_vma_start, vma->vm_end, 0, 0, 0, 0);
 		seq_pad(m, ' ');
 		seq_puts(m, "[rollup]\n");
+#endif
 	} else {
 		ret = SEQ_SKIP;
 	}

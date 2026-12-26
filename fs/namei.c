@@ -3425,6 +3425,12 @@ skip_orig_flow:
 		dentry = NULL;
 	}
 	if (dentry->d_inode) {
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		if (is_nd_state_open_last && susfs_is_inode_sus_path(dentry->d_inode)) {
+			error = (open_flag & O_CREAT) ? -EACCES : -ENOENT;
+			goto out_dput;
+		}
+#endif
 		/* Cached positive dentry: will open in f_op->open */
 		goto out_no_open;
 	}
@@ -3467,6 +3473,21 @@ skip_orig_flow:
 	if (dir_inode->i_op->atomic_open) {
 		error = atomic_open(nd, dentry, path, file, op, open_flag,
 				    mode, opened);
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		if (is_nd_state_open_last) {
+			if (error == 1 && !IS_ERR_OR_NULL(path->dentry) &&
+			    path->dentry->d_inode &&
+			    susfs_is_inode_sus_path(path->dentry->d_inode)) {
+				dput(path->dentry);
+				path->dentry = NULL;
+				error = (open_flag & O_CREAT) ? -EACCES : -ENOENT;
+			} else if (error == 0 && (*opened & FILE_OPENED) &&
+				   file_inode(file) &&
+				   susfs_is_inode_sus_path(file_inode(file))) {
+				error = (open_flag & O_CREAT) ? -EACCES : -ENOENT;
+			}
+		}
+#endif
 		if (unlikely(error == -ENOENT) && create_error)
 			error = create_error;
 		return error;
@@ -3881,7 +3902,12 @@ struct file *do_filp_open(int dfd, struct filename *pathname,
 		SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(file_inode(filp)))
 	{
 		fake_pathname = susfs_open_redirect_spoof_do_sys_openat(file_inode(filp));
-		if (fake_pathname && !IS_ERR(fake_pathname)) {
+		if (IS_ERR(fake_pathname)) {
+			restore_nameidata();
+			filp_close(filp, NULL);
+			return ERR_CAST(fake_pathname);
+		}
+		if (fake_pathname) {
 			restore_nameidata();
 			filp_close(filp, NULL);
 			/* no need to do `putname(pathname);` here as it will be done by calling process */
@@ -5086,7 +5112,7 @@ int generic_readlink(struct dentry *dentry, char __user *buffer, int buflen)
 	int res;
 
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-	if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
+	if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode)) {
 		res = susfs_open_redirect_spoof_vfs_readlink(inode, buffer, buflen);
 		if (res >= 0 || res == -EFAULT)
 			return res;
