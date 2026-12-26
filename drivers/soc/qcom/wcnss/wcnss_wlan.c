@@ -412,6 +412,7 @@ static struct {
 	unsigned char *fw_cal_data;
 	unsigned char *user_cal_data;
 	int	fw_cal_rcvd;
+	u32	fw_cal_total_size;
 	int	fw_cal_exp_frag;
 	int	fw_cal_available;
 	int	user_cal_read;
@@ -458,6 +459,8 @@ static struct {
         char wcnss_wlan_version[WLAN_SW_VERSION_LEN];
 //-Bug 603254,fengxu,add,2020/12/03,Add the wifi/bt firmware version info file
 } *penv = NULL;
+
+static DEFINE_MUTEX(wcnss_trigger_lock);
 
 static void *wcnss_ipc_log;
 
@@ -576,7 +579,7 @@ static ssize_t wcnss_thermal_mitigation_store(struct device *dev,
 	if (!penv)
 		return -ENODEV;
 
-	if (kstrtoint(buf, 10, &value) != 1)
+	if (kstrtoint(buf, 10, &value))
 		return -EINVAL;
 	penv->thermal_mitigation = value;
 	if (penv->tm_notify)
@@ -756,9 +759,8 @@ void wcnss_pronto_log_debug_regs(void)
 	reg_addr = penv->msm_wcnss_base + PRONTO_PMU_COM_GDSCR_OFFSET;
 	reg = readl_relaxed(reg_addr);
 	wcnss_log(ERR, "PRONTO_PMU_COM_GDSCR %08x\n", reg);
-	reg >>= 31;
 
-	if (!reg) {
+	if (!(reg & BIT(31))) {
 		wcnss_log(ERR,
 		"Cannot log, Pronto common SS is power collapsed\n");
 		return;
@@ -1173,7 +1175,7 @@ void wcnss_log_debug_regs_on_bite(void)
 	struct clk *wcnss_debug_mux;
 	unsigned long clk_rate;
 
-	if (wcnss_hardware_type() != WCNSS_PRONTO_HW)
+	if (!pdev || wcnss_hardware_type() != WCNSS_PRONTO_HW)
 		return;
 
 	measure = clk_get(&pdev->dev, "measure");
@@ -1182,12 +1184,12 @@ void wcnss_log_debug_regs_on_bite(void)
 	if (!IS_ERR(measure) && !IS_ERR(wcnss_debug_mux)) {
 		if (clk_set_parent(measure, wcnss_debug_mux)) {
 			wcnss_log(ERR, "Setting measure clk parent failed\n");
-			return;
+			goto out_put;
 		}
 
 		if (clk_prepare_enable(measure)) {
 			wcnss_log(ERR, "measure clk enable failed\n");
-			return;
+			goto out_put;
 		}
 
 		clk_rate = clk_get_rate(measure);
@@ -1205,6 +1207,12 @@ void wcnss_log_debug_regs_on_bite(void)
 
 		clk_disable_unprepare(measure);
 	}
+
+out_put:
+	if (!IS_ERR(measure))
+		clk_put(measure);
+	if (!IS_ERR(wcnss_debug_mux))
+		clk_put(wcnss_debug_mux);
 }
 #endif
 
@@ -1482,10 +1490,11 @@ gpio_probe:
 	return rc;
 
 fail:
-	for (j = WCNSS_WLAN_NUM_GPIOS - 1; j >= 0; j--) {
-		int gpio = of_get_gpio(pdev->dev.of_node, i);
+	for (j = i - 1; j >= 0; j--) {
+		int gpio = of_get_gpio(pdev->dev.of_node, j);
 
-		gpio_free(gpio);
+		if (gpio_is_valid(gpio))
+			gpio_free(gpio);
 	}
 	return rc;
 }
@@ -2208,25 +2217,33 @@ void extract_cal_data(int len)
 	}
 
 	if (calhdr.frag_number == 0) {
-		if (calhdr.total_size > MAX_CALIBRATED_DATA_SIZE) {
-			wcnss_log(ERR, "Invalid cal data size %d",
+		if (!calhdr.total_size ||
+		    calhdr.total_size > MAX_CALIBRATED_DATA_SIZE) {
+			wcnss_log(ERR, "Invalid cal data size %d\n",
 			       calhdr.total_size);
+			smd_read(penv->smd_ch, NULL, calhdr.frag_size);
 			goto unlock_exit;
 		}
 		kfree(penv->fw_cal_data);
+		penv->fw_cal_data = NULL;
 		penv->fw_cal_rcvd = 0;
+		penv->fw_cal_total_size = 0;
+		penv->user_cal_read = 0;
 		penv->fw_cal_data = kmalloc(calhdr.total_size,
 				GFP_KERNEL);
 		if (!penv->fw_cal_data) {
 			smd_read(penv->smd_ch, NULL, calhdr.frag_size);
 			goto unlock_exit;
 		}
+		penv->fw_cal_total_size = calhdr.total_size;
 	}
 
-	if (penv->fw_cal_rcvd + calhdr.frag_size >
-			MAX_CALIBRATED_DATA_SIZE) {
-		wcnss_log(ERR, "calibrated data size is more than expected %d",
-		       penv->fw_cal_rcvd + calhdr.frag_size);
+	if (!penv->fw_cal_data ||
+	    calhdr.frag_size > penv->fw_cal_total_size ||
+	    (u32)penv->fw_cal_rcvd >
+	    penv->fw_cal_total_size - calhdr.frag_size) {
+		wcnss_log(ERR, "calibrated data size is more than expected %u\n",
+		       (u32)penv->fw_cal_rcvd + calhdr.frag_size);
 		penv->fw_cal_exp_frag = 0;
 		penv->fw_cal_rcvd = 0;
 		smd_read(penv->smd_ch, NULL, calhdr.frag_size);
@@ -2286,6 +2303,8 @@ static void wcnss_process_smd_msg(int len)
 				- sizeof(struct smd_msg_hdr)) {
 			wcnss_log(ERR, "invalid version data from wcnss %d\n",
 			       len);
+			if (len > 0)
+				smd_read(penv->smd_ch, NULL, len);
 			return;
 		}
 		rc = smd_read(penv->smd_ch, buf + sizeof(struct smd_msg_hdr),
@@ -2340,6 +2359,8 @@ static void wcnss_process_smd_msg(int len)
 		if (len > WCNSS_MAX_BUILD_VER_LEN) {
 			wcnss_log(ERR,
 			"invalid build version data from wcnss %d\n", len);
+			if (len > 0)
+				smd_read(penv->smd_ch, NULL, len);
 			return;
 		}
 		rc = smd_read(penv->smd_ch, build, len);
@@ -2382,6 +2403,9 @@ static void wcnss_process_smd_msg(int len)
 
 	default:
 		wcnss_log(ERR, "invalid message type %d\n", phdr->msg_type);
+		if (len > 0)
+			smd_read(penv->smd_ch, NULL, len);
+		break;
 	}
 }
 
@@ -2391,8 +2415,12 @@ static void wcnssctrl_rx_handler(struct work_struct *worker)
 
 	while (1) {
 		len = smd_read_avail(penv->smd_ch);
-		if (len == 0) {
-			pr_debug("wcnss: No more data to be read\n");
+		if (len <= 0) {
+			if (len < 0)
+				pr_err_ratelimited("wcnss: smd_read_avail error %d\n",
+						   len);
+			else
+				pr_debug("wcnss: No more data to be read\n");
 			return;
 		}
 
@@ -2402,11 +2430,12 @@ static void wcnssctrl_rx_handler(struct work_struct *worker)
 			return;
 		}
 
-		if (len < sizeof(struct smd_msg_hdr)) {
+		if (len < (int)sizeof(struct smd_msg_hdr)) {
 			pr_err("wcnss: incomplete header available len = %d\n",
 			       len);
+			smd_read(penv->smd_ch, NULL, len);
 			return;
-	}
+		}
 
 		wcnss_process_smd_msg(len);
 	}
@@ -2435,6 +2464,9 @@ static void wcnss_send_pm_config(struct work_struct *worker)
 			      "qcom,wcnss-pm", &prop_len))
 		return;
 
+	if (prop_len <= 0 || (prop_len % sizeof(u32)) != 0)
+		return;
+
 	msg = kmalloc((sizeof(struct smd_msg_hdr) + prop_len), GFP_KERNEL);
 	if (!msg)
 		return;
@@ -2451,9 +2483,10 @@ static void wcnss_send_pm_config(struct work_struct *worker)
 		return;
 	}
 
-	wcnss_log(DBG, "%s:size=%d: <%d, %d, %d, %d, %d %d>\n", __func__,
-		 prop_len, *payload, *(payload + 1), *(payload + 2),
-		 *(payload + 3), *(payload + 4), *(payload + 5));
+	if (prop_len >= 6)
+		wcnss_log(DBG, "%s:size=%d: <%d, %d, %d, %d, %d %d>\n", __func__,
+			 prop_len, *payload, *(payload + 1), *(payload + 2),
+			 *(payload + 3), *(payload + 4), *(payload + 5));
 
 	hdr = (struct smd_msg_hdr *)msg;
 	hdr->msg_type = WCNSS_PM_CONFIG_REQ;
@@ -2491,10 +2524,12 @@ static void wcnss_nvbin_dnld(void)
 
 	ret = request_firmware(&nv, NVBIN_FILE, dev);
 
-	if (ret || !nv || !nv->data || !nv->size) {
+	if (ret || !nv || !nv->data || nv->size <= 4) {
 		wcnss_log(ERR,
 			  "%s: request_firmware failed for %s (ret = %d)\n",
 		       __func__, NVBIN_FILE, ret);
+		if (nv)
+			goto err_free_nv;
 		goto out;
 	}
 
@@ -2662,8 +2697,8 @@ static void wcnss_caldata_dnld(const void *cal_data,
 		}
 
 		if (ret < 0) {
-			wcnss_log(ERR, "%s: smd tx failed: fragment %d, len:%d",
-				  count, cal_msg->hdr.msg_len, __func__);
+			wcnss_log(ERR, "%s: smd tx failed: fragment %d, len:%d\n",
+				  __func__, count, cal_msg->hdr.msg_len);
 			wcnss_log(ERR, " TotFragments: %d, retry_count: %d\n",
 				  total_fragments, retry_count);
 			goto err_dnld;
@@ -2726,12 +2761,30 @@ static int wcnss_ctrl_open(struct inode *inode, struct file *file)
 {
 	int rc = 0;
 
-	if (!penv || penv->ctrl_device_opened)
+	if (!penv)
 		return -EFAULT;
 
+	mutex_lock(&penv->ctrl_lock);
+	if (penv->ctrl_device_opened) {
+		mutex_unlock(&penv->ctrl_lock);
+		return -EFAULT;
+	}
 	penv->ctrl_device_opened = 1;
+	mutex_unlock(&penv->ctrl_lock);
 
 	return rc;
+}
+
+static int wcnss_ctrl_release(struct inode *inode, struct file *file)
+{
+	if (!penv)
+		return 0;
+
+	mutex_lock(&penv->ctrl_lock);
+	penv->ctrl_device_opened = 0;
+	mutex_unlock(&penv->ctrl_lock);
+
+	return 0;
 }
 
 void process_usr_ctrl_cmd(u8 *buf, size_t len)
@@ -2746,6 +2799,11 @@ void process_usr_ctrl_cmd(u8 *buf, size_t len)
 		has_calibrated_data = buf[2];
 		break;
 	case WCNSS_USR_WLAN_MAC_ADDR:
+		if (len < 2 + sizeof(penv->wlan_nv_mac_addr)) {
+			wcnss_log(ERR, "%s: Invalid MAC cmd length %zu\n",
+				  __func__, len);
+			break;
+		}
 		memcpy(&penv->wlan_nv_mac_addr,  &buf[2],
 		       sizeof(penv->wlan_nv_mac_addr));
 		wcnss_log(DBG, "%s: MAC Addr:" MAC_ADDRESS_STR "\n", __func__,
@@ -2763,16 +2821,20 @@ static ssize_t wcnss_ctrl_write(struct file *fp, const char __user
 			*user_buffer, size_t count, loff_t *position)
 {
 	int rc = 0;
-	u8 buf[WCNSS_MAX_CMD_LEN];
+	u8 buf[WCNSS_MAX_CMD_LEN] = {0};
 
-	if (!penv || !penv->ctrl_device_opened || WCNSS_MAX_CMD_LEN < count ||
-	    count < WCNSS_MIN_CMD_LEN)
+	if (!penv || WCNSS_MAX_CMD_LEN < count || count < WCNSS_MIN_CMD_LEN)
 		return -EFAULT;
 
 	mutex_lock(&penv->ctrl_lock);
-	rc = copy_from_user(buf, user_buffer, count);
-	if (rc == 0)
+	if (!penv->ctrl_device_opened) {
+		rc = -EFAULT;
+	} else if (copy_from_user(buf, user_buffer, count)) {
+		rc = -EFAULT;
+	} else {
 		process_usr_ctrl_cmd(buf, count);
+		rc = count;
+	}
 
 	mutex_unlock(&penv->ctrl_lock);
 
@@ -2783,6 +2845,7 @@ static const struct file_operations wcnss_ctrl_fops = {
 	.owner = THIS_MODULE,
 	.open = wcnss_ctrl_open,
 	.write = wcnss_ctrl_write,
+	.release = wcnss_ctrl_release,
 };
 
 static int
@@ -2915,8 +2978,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 			devm_ioremap_resource(&pdev->dev, res);
 	}
 
-	if (!penv->msm_wcnss_base) {
-		ret = -ENOMEM;
+	if (IS_ERR(penv->msm_wcnss_base)) {
+		ret = PTR_ERR(penv->msm_wcnss_base);
+		penv->msm_wcnss_base = NULL;
 		wcnss_log(ERR, "%s: ioremap wcnss physical failed\n", __func__);
 		goto fail_ioremap;
 	}
@@ -2935,8 +2999,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->riva_ccu_base =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->riva_ccu_base) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->riva_ccu_base)) {
+			ret = PTR_ERR(penv->riva_ccu_base);
+			penv->riva_ccu_base = NULL;
 			wcnss_log(ERR, "%s: ioremap riva ccu physical failed\n",
 			       __func__);
 			goto fail_ioremap;
@@ -2954,8 +3019,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->pronto_a2xb_base =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->pronto_a2xb_base) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->pronto_a2xb_base)) {
+			ret = PTR_ERR(penv->pronto_a2xb_base);
+			penv->pronto_a2xb_base = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap pronto a2xb physical failed\n", __func__);
 			goto fail_ioremap;
@@ -2973,8 +3039,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->pronto_ccpu_base =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->pronto_ccpu_base) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->pronto_ccpu_base)) {
+			ret = PTR_ERR(penv->pronto_ccpu_base);
+			penv->pronto_ccpu_base = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap pronto ccpu physical failed\n", __func__);
 			goto fail_ioremap;
@@ -2990,9 +3057,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		}
 		penv->fiq_reg = ioremap_nocache(res->start, resource_size(res));
 		if (!penv->fiq_reg) {
-			wcnss_log(ERR, "%s", __func__,
-			"ioremap_nocache() failed fiq_reg addr:%pr\n",
-			&res->start);
+			wcnss_log(ERR,
+			"%s: ioremap_nocache() failed fiq_reg addr:%pr\n",
+			__func__, &res->start);
 			ret = -ENOMEM;
 			goto fail_ioremap;
 		}
@@ -3009,10 +3076,11 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->pronto_saw2_base =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->pronto_saw2_base) {
+		if (IS_ERR(penv->pronto_saw2_base)) {
+			ret = PTR_ERR(penv->pronto_saw2_base);
+			penv->pronto_saw2_base = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap wcnss physical(saw2) failed\n", __func__);
-			ret = -ENOMEM;
 			goto fail_ioremap2;
 		}
 
@@ -3037,8 +3105,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->wlan_tx_phy_aborts =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->wlan_tx_phy_aborts) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->wlan_tx_phy_aborts)) {
+			ret = PTR_ERR(penv->wlan_tx_phy_aborts);
+			penv->wlan_tx_phy_aborts = NULL;
 			wcnss_log(ERR, "%s: ioremap wlan TX PHY failed\n",
 				  __func__);
 			goto fail_ioremap2;
@@ -3056,8 +3125,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->wlan_brdg_err_source =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->wlan_brdg_err_source) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->wlan_brdg_err_source)) {
+			ret = PTR_ERR(penv->wlan_brdg_err_source);
+			penv->wlan_brdg_err_source = NULL;
 			wcnss_log(ERR, "%s: ioremap wlan BRDG ERR failed\n",
 				  __func__);
 			goto fail_ioremap2;
@@ -3075,8 +3145,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->wlan_tx_status =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->wlan_tx_status) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->wlan_tx_status)) {
+			ret = PTR_ERR(penv->wlan_tx_status);
+			penv->wlan_tx_status = NULL;
 			wcnss_log(ERR, "%s: ioremap wlan TX STATUS failed\n",
 				   __func__);
 			goto fail_ioremap2;
@@ -3094,8 +3165,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->alarms_txctl =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->alarms_txctl) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->alarms_txctl)) {
+			ret = PTR_ERR(penv->alarms_txctl);
+			penv->alarms_txctl = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap alarms TXCTL failed\n", __func__);
 			goto fail_ioremap2;
@@ -3113,8 +3185,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->alarms_tactl =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->alarms_tactl) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->alarms_tactl)) {
+			ret = PTR_ERR(penv->alarms_tactl);
+			penv->alarms_tactl = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap alarms TACTL failed\n", __func__);
 			goto fail_ioremap2;
@@ -3132,8 +3205,9 @@ wcnss_trigger_config(struct platform_device *pdev)
 		penv->pronto_mcu_base =
 			devm_ioremap_resource(&pdev->dev, res);
 
-		if (!penv->pronto_mcu_base) {
-			ret = -ENOMEM;
+		if (IS_ERR(penv->pronto_mcu_base)) {
+			ret = PTR_ERR(penv->pronto_mcu_base);
+			penv->pronto_mcu_base = NULL;
 			wcnss_log(ERR,
 			"%s: ioremap pronto mcu physical failed\n", __func__);
 			goto fail_ioremap2;
@@ -3204,9 +3278,6 @@ wcnss_trigger_config(struct platform_device *pdev)
 
 	if (IS_ERR(penv->pil)) {
 		wcnss_reset_fiq(false);
-		if (penv->wcnss_notif_hdle)
-			subsys_notif_unregister_notifier(penv->wcnss_notif_hdle,
-							 &wnb);
 		penv->pil = NULL;
 		goto fail_ioremap2;
 	}
@@ -3216,8 +3287,10 @@ wcnss_trigger_config(struct platform_device *pdev)
 	return 0;
 
 fail_ioremap2:
-	if (penv->fiq_reg)
+	if (penv->fiq_reg) {
 		iounmap(penv->fiq_reg);
+		penv->fiq_reg = NULL;
+	}
 fail_ioremap:
 	wakeup_source_trash(&penv->wcnss_wake_lock);
 fail_res:
@@ -3230,9 +3303,7 @@ fail_res:
 fail_gpio_res:
 	wcnss_disable_pc_remove_req();
 fail:
-	if (penv->wcnss_notif_hdle)
-		subsys_notif_unregister_notifier(penv->wcnss_notif_hdle, &wnb);
-	penv = NULL;
+	penv->triggered = 0;
 	return ret;
 }
 
@@ -3336,13 +3407,17 @@ static int wcnss_node_open(struct inode *inode, struct file *file)
 	if (!penv)
 		return -EFAULT;
 
+	mutex_lock(&wcnss_trigger_lock);
 	if (!penv->triggered) {
 		wcnss_log(INFO, DEVICE " triggered by userspace\n");
 		pdev = penv->pdev;
 		rc = wcnss_trigger_config(pdev);
-		if (rc)
+		if (rc) {
+			mutex_unlock(&wcnss_trigger_lock);
 			return -EFAULT;
+		}
 	}
+	mutex_unlock(&wcnss_trigger_lock);
 
 	return rc;
 }
@@ -3363,18 +3438,18 @@ static ssize_t wcnss_wlan_read(struct file *fp, char __user
 
 	mutex_lock(&penv->dev_lock);
 
-	if (penv->fw_cal_available && penv->fw_cal_rcvd
-			== penv->user_cal_read) {
+	if (!penv->fw_cal_data || penv->user_cal_read >= penv->fw_cal_rcvd) {
 		rc = 0;
 		goto exit;
 	}
 
-	if (count > penv->fw_cal_rcvd - penv->user_cal_read)
+	if (count > (size_t)(penv->fw_cal_rcvd - penv->user_cal_read))
 		count = penv->fw_cal_rcvd - penv->user_cal_read;
 
-	rc = copy_to_user(buffer, penv->fw_cal_data +
-			penv->user_cal_read, count);
-	if (rc == 0) {
+	if (copy_to_user(buffer, penv->fw_cal_data +
+			 penv->user_cal_read, count)) {
+		rc = -EFAULT;
+	} else {
 		penv->user_cal_read += count;
 		rc = count;
 	}
@@ -3391,13 +3466,22 @@ static ssize_t wcnss_wlan_write(struct file *fp, const char __user
 	int rc = 0;
 	char *cal_data = NULL;
 
-	if (!penv || penv->user_cal_available)
+	if (!penv)
 		return -EFAULT;
 
+	mutex_lock(&penv->dev_lock);
+	if (penv->user_cal_available) {
+		mutex_unlock(&penv->dev_lock);
+		return -EFAULT;
+	}
+
 	if (!penv->user_cal_rcvd && count >= 4 && !penv->user_cal_exp_size) {
-		mutex_lock(&penv->dev_lock);
-		rc = copy_from_user((void *)&penv->user_cal_exp_size,
-				    user_buffer, 4);
+		if (copy_from_user((void *)&penv->user_cal_exp_size,
+				   user_buffer, 4)) {
+			penv->user_cal_exp_size = 0;
+			mutex_unlock(&penv->dev_lock);
+			return -EFAULT;
+		}
 		if (!penv->user_cal_exp_size ||
 		    penv->user_cal_exp_size > MAX_CALIBRATED_DATA_SIZE) {
 			wcnss_log(ERR, DEVICE " invalid size to write %d\n",
@@ -3409,12 +3493,13 @@ static ssize_t wcnss_wlan_write(struct file *fp, const char __user
 		mutex_unlock(&penv->dev_lock);
 		return count;
 	} else if (!penv->user_cal_rcvd && count < 4) {
+		mutex_unlock(&penv->dev_lock);
 		return -EFAULT;
 	}
 
-	mutex_lock(&penv->dev_lock);
-	if ((UINT32_MAX - count < penv->user_cal_rcvd) ||
-	    (penv->user_cal_exp_size < count + penv->user_cal_rcvd)) {
+	if (count > MAX_CALIBRATED_DATA_SIZE ||
+	    penv->user_cal_rcvd > penv->user_cal_exp_size ||
+	    count > (size_t)(penv->user_cal_exp_size - penv->user_cal_rcvd)) {
 		wcnss_log(ERR, DEVICE " invalid size to write %zu\n",
 			  count + penv->user_cal_rcvd);
 		mutex_unlock(&penv->dev_lock);
@@ -3427,12 +3512,13 @@ static ssize_t wcnss_wlan_write(struct file *fp, const char __user
 		return -ENOMEM;
 	}
 
-	rc = copy_from_user(cal_data, user_buffer, count);
-	if (!rc) {
+	if (copy_from_user(cal_data, user_buffer, count)) {
+		rc = -EFAULT;
+	} else {
 		memcpy(penv->user_cal_data + penv->user_cal_rcvd,
 		       cal_data, count);
 		penv->user_cal_rcvd += count;
-		rc += count;
+		rc = count;
 	}
 
 	kfree(cal_data);
@@ -3458,8 +3544,7 @@ static int wcnss_notif_cb(struct notifier_block *this, unsigned long code,
 	struct notif_data *data = (struct notif_data *)ss_handle;
 	int ret, xo_mode;
 
-	if (!(code >= SUBSYS_NOTIF_MIN_INDEX) &&
-	    (code <= SUBSYS_NOTIF_MAX_INDEX)) {
+	if (code >= ARRAY_SIZE(wcnss_subsys_notif_type)) {
 		wcnss_log(DBG, "%s: Invaild subsystem notification code: %lu\n",
 			  __func__, code);
 		return NOTIFY_DONE;
@@ -3535,19 +3620,21 @@ static int wcnss_cdev_register(struct platform_device *pdev)
 	}
 
 	penv->node_class = class_create(THIS_MODULE, "wcnss");
-	if (!penv->node_class) {
+	if (IS_ERR(penv->node_class)) {
 		wcnss_log(ERR, "NODE Device Class Creation failed\n");
+		ret = PTR_ERR(penv->node_class);
+		penv->node_class = NULL;
 		goto class_create_node;
 	}
 
-	if (device_create(penv->node_class, NULL, penv->dev_ctrl, NULL,
-			 CTRL_DEVICE) == NULL) {
+	if (IS_ERR(device_create(penv->node_class, NULL, penv->dev_ctrl, NULL,
+				 CTRL_DEVICE))) {
 		wcnss_log(ERR, "CTRL Device Creation failed\n");
 		goto device_create_ctrl;
 	}
 
-	if (device_create(penv->node_class, NULL, penv->dev_node, NULL,
-			  DEVICE) == NULL) {
+	if (IS_ERR(device_create(penv->node_class, NULL, penv->dev_node, NULL,
+				 DEVICE))) {
 		wcnss_log(ERR, "NODE Device Creation failed\n");
 		goto device_create_node;
 	}
@@ -3555,11 +3642,11 @@ static int wcnss_cdev_register(struct platform_device *pdev)
 	cdev_init(&penv->ctrl_dev, &wcnss_ctrl_fops);
 	cdev_init(&penv->node_dev, &wcnss_node_fops);
 
-	if (cdev_add(&penv->ctrl_dev, penv->dev_ctrl, 1) == -1) {
+	if (cdev_add(&penv->ctrl_dev, penv->dev_ctrl, 1) < 0) {
 		wcnss_log(ERR, "CTRL Device addition failed\n");
 		goto cdev_add_ctrl;
 	}
-	if (cdev_add(&penv->node_dev, penv->dev_node, 1) == -1) {
+	if (cdev_add(&penv->node_dev, penv->dev_node, 1) < 0) {
 		wcnss_log(ERR, "NODE Device addition failed\n");
 		goto cdev_add_node;
 	}
@@ -3630,7 +3717,10 @@ wcnss_wlan_probe(struct platform_device *pdev)
 	penv->wcnss_notif_hdle = subsys_notif_register_notifier("wcnss", &wnb);
 	if (IS_ERR(penv->wcnss_notif_hdle)) {
 		wcnss_log(ERR, "register event notification failed!\n");
-		return PTR_ERR(penv->wcnss_notif_hdle);
+		ret = PTR_ERR(penv->wcnss_notif_hdle);
+		wcnss_remove_sysfs(&pdev->dev);
+		penv = NULL;
+		return ret;
 	}
 
 	mutex_init(&penv->dev_lock);
@@ -3654,16 +3744,29 @@ wcnss_wlan_probe(struct platform_device *pdev)
 	 */
 	wcnss_log(INFO, DEVICE " probed in built-in mode\n");
 
-	return wcnss_cdev_register(pdev);
+	ret = wcnss_cdev_register(pdev);
+	if (ret) {
+		if (!IS_ERR_OR_NULL(penv->wcnss_notif_hdle))
+			subsys_notif_unregister_notifier(penv->wcnss_notif_hdle,
+							 &wnb);
+		wcnss_remove_sysfs(&pdev->dev);
+		penv = NULL;
+	}
+	return ret;
 }
 
 static int
 wcnss_wlan_remove(struct platform_device *pdev)
 {
-	if (penv->wcnss_notif_hdle)
+	if (!penv)
+		return 0;
+
+	if (!IS_ERR_OR_NULL(penv->wcnss_notif_hdle))
 		subsys_notif_unregister_notifier(penv->wcnss_notif_hdle, &wnb);
 	wcnss_cdev_unregister(pdev);
 	wcnss_remove_sysfs(&pdev->dev);
+	kfree(penv->fw_cal_data);
+	penv->fw_cal_data = NULL;
 	penv = NULL;
 	return 0;
 }
