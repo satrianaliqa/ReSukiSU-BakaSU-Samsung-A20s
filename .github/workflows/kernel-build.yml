@@ -355,13 +355,15 @@ jobs:
           - **Smart AnyKernel3 Installer:**
             - Automatically applies the Samsung **\`SignerVer02\`** fix with boot-image size validation (prevents *Secure Check Fail: boot*).
             - Automatically installs a **Keymaster 4.0 HMAC** helper that runs **only if FBE encryption is disabled** (\`ro.crypto.state != encrypted\`).
+            - Automatically installs a universal **\`/data/adb/post-fs-data.d/15-cnss-sepolicy.sh\`** helper that patches missing \`wcnss_service\` \`wifi_vendor_wpa_socket\` rules before \`cnss-daemon\` starts (eliminating the stock ~42% CPU \`ENOTSOCK\` spinloop & SELinux AVC flood).
             - Automatically applies universal A20s runtime tuning (\`fq\` + \`bbr\`, \`noop\`, \`read_ahead_kb=128\`, ZRAM VM sysctls).
 
-          ## Stability & Security Hardening (Waves 1–6)
+          ## Stability & Security Hardening (Waves 1–6.5)
           - Fixed Wave 2 regressions in KGSL (\`sg_table\` uninitialized cleanup) & FastRPC (\`adsprpc\` \`MUNMAP_FD\` UAF, \`init->filelen\` overflow, \`GETPERF\` heap pointer leak).
           - Hardened SUSFS v2.3.0 & VFS hooks (\`open_redirect\` UAF, \`vfs_statfs\` \`f_flags\`, \`lookup_open\` FUSE/race bypass, \`readdir\` dcache lookup, \`lock_mount_hash\` -> \`read_seqlock_excl\`, \`/proc/kallsyms\` hiding).
           - Patched BakaSU 4.9 compat (\`add_filename_trans\`, lockless \`&policydb\` UAF, \`add_type\` OOM, silent \`ksu_handle_umount\`).
           - Hardened QSEECOM, USB HID gadget, QCEdev, Knox \`xt_domainfilter\`/\`ncm\`, ZRAM, Egis \`et523\`, Ilitek \`ili9882n\`, \`touch-info\`, \`msm_flash\`, \`sensors_ssc\`, and backported \`CVE-2021-22555\` & \`CVE-2021-33909\`.
+          - **Wave 6.5 (Qualcomm CNSS/WCNSS & Prod Build):** Hardened \`wcnss_wlan\`, \`wcnss_vreg\`, \`cnss_utils\`, \`cnss_nl\` (\`cld80211_cb_sem\` unload UAF fix), \`cnss_prealloc\`, \`ipc_router_socket\`, \`qmi_interface\`, \`icnss\`, and fixed \`sdfat_debug_warn_on\` stub when \`CONFIG_SDFAT_DEBUG\` is disabled.
           - Disabled unprivileged eBPF by default and enabled \`SLAB_FREELIST_RANDOM\`, \`SYN_COOKIES\`, \`BPF_JIT\`, and \`FORTIFY_SOURCE\`.
 
           ## Verification
@@ -380,6 +382,7 @@ jobs:
           } | sed 's/^          //' > out/RELEASE_NOTES.md
 
           gh release create "$RELEASE_TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
             --target main \
             --title "${RELEASE_TAG} — Samsung Galaxy A20s (SM-A207F) | Linux 4.9.227 + BakaSU + SUSFS v2.3.0" \
             --notes-file out/RELEASE_NOTES.md \
