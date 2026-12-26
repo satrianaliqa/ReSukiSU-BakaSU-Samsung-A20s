@@ -59,7 +59,6 @@ jobs:
           sed -i 's/^CONFIG_KSU_DEBUG=y$/# CONFIG_KSU_DEBUG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^CONFIG_KSU_SUSFS_ENABLE_LOG=y$/# CONFIG_KSU_SUSFS_ENABLE_LOG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^# CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is not set$/CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y/' arch/arm64/configs/a20s_eur_open_defconfig
-          sed -i 's/^CONFIG_IKCONFIG_PROC=y$/# CONFIG_IKCONFIG_PROC is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^CONFIG_DEBUG_INFO=y$/# CONFIG_DEBUG_INFO is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^CONFIG_SDFAT_DEBUG=y$/# CONFIG_SDFAT_DEBUG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
           sed -i 's/^CONFIG_SDFAT_DBG_MSG=y$/# CONFIG_SDFAT_DBG_MSG is not set/' arch/arm64/configs/a20s_eur_open_defconfig
@@ -68,7 +67,8 @@ jobs:
           grep -Fxq '# CONFIG_KSU_DEBUG is not set' arch/arm64/configs/a20s_eur_open_defconfig
           grep -Fxq '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set' arch/arm64/configs/a20s_eur_open_defconfig
           grep -Fxq 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' arch/arm64/configs/a20s_eur_open_defconfig
-          grep -Fxq '# CONFIG_IKCONFIG_PROC is not set' arch/arm64/configs/a20s_eur_open_defconfig
+          # Android 11 VINTF (compatibility_matrix.3.xml) requires /proc/config.gz
+          grep -Fxq 'CONFIG_IKCONFIG_PROC=y' arch/arm64/configs/a20s_eur_open_defconfig
 
           bash -n ci/check-kernel-config.sh
           sh -n anykernel/anykernel.sh
