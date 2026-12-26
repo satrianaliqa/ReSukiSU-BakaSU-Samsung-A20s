@@ -59,31 +59,37 @@ static bool beginsWith(const char *host, const char *rule) {
  * Check if the given host matches the provided white/black list rules.
  */
 static bool matchHost(const char *rule, const char *host) {
-    size_t ruleLen = strlen(rule);
+    size_t ruleLen = strnlen(rule, XT_DOMAINFILTER_NAME_LEN);
+    if (ruleLen == 0 || ruleLen >= XT_DOMAINFILTER_NAME_LEN) {
+        return false;
+    }
     if (ruleLen == 1 && rule[0] == WILDCARD) { // rule is *, means all hosts
         return true;
     }
     if (rule[0] == WILDCARD) { // starts with *
-        if (rule[ruleLen -1] == WILDCARD) { // also ends with *
+        if (ruleLen >= 2 && rule[ruleLen - 1] == WILDCARD) { // also ends with *
             // get the substring between the '*'s
             char substrRule[XT_DOMAINFILTER_NAME_LEN];
-            strncpy(substrRule, rule+1, ruleLen-2);
-            substrRule[ruleLen-2] = '\0';
-            if(strstr(host, substrRule) != NULL) {
+            size_t subLen = ruleLen - 2;
+            memcpy(substrRule, rule + 1, subLen);
+            substrRule[subLen] = '\0';
+            if (strstr(host, substrRule) != NULL) {
                 return true;
             }
         } else { // only starts with *
             // remove * from beginning, so host must end if rule
             char substrRule[XT_DOMAINFILTER_NAME_LEN];
-            strncpy(substrRule, rule+1, ruleLen-1);
-            substrRule[ruleLen-1] = '\0';
+            size_t subLen = ruleLen - 1;
+            memcpy(substrRule, rule + 1, subLen);
+            substrRule[subLen] = '\0';
             if (endsWith(host, substrRule))
                 return true;
         }
-    } else if (rule[ruleLen -1] == WILDCARD) { // only ends with '*'
+    } else if (rule[ruleLen - 1] == WILDCARD) { // only ends with '*'
         char substrRule[XT_DOMAINFILTER_NAME_LEN];
-        strncpy(substrRule, rule, ruleLen-1);
-        substrRule[ruleLen-1] = '\0';
+        size_t subLen = ruleLen - 1;
+        memcpy(substrRule, rule, subLen);
+        substrRule[subLen] = '\0';
         if (beginsWith(host, substrRule))
             return true;
     } else if (strlen(host) == ruleLen &&
@@ -96,7 +102,13 @@ static bool matchHost(const char *rule, const char *host) {
 static int domainfilter_check(const struct xt_mtchk_param *par)
 {
     struct xt_domainfilter_match_info *info = par->matchinfo;
+    size_t len;
+
     if (!(info->flags & (XT_DOMAINFILTER_WHITE|XT_DOMAINFILTER_BLACK))) {
+        return -EINVAL;
+    }
+    len = strnlen(info->domain_name, XT_DOMAINFILTER_NAME_LEN);
+    if (len == 0 || len >= XT_DOMAINFILTER_NAME_LEN) {
         return -EINVAL;
     }
     return 0;
