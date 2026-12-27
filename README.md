@@ -4,7 +4,7 @@ Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly k
 
 ---
 
-## 📱 Supported Devices
+## Supported Devices
 
 | Device Model | Codename | Platform | Android Version |
 | :--- | :--- | :--- | :--- |
@@ -14,21 +14,14 @@ Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly k
 
 ---
 
-## ✨ Features
-
-- **OverlayFS Default Enabled (`CONFIG_OVERLAY_FS=y`)**: Full support for systemless root modules (ZygiskNext, ZygiskKSU, etc.).
-- **Samsung SAR Compatible Installer**: Custom AnyKernel3 configuration configured for System-as-Root boot partitions without ramdisk unpack errors.
-
----
-
-## 📦 Downloads & Releases
+## Downloads & Releases
 
 - **Kernel Package**: Download flashable zip from the [Releases](https://github.com/satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s/releases) section.
 - **Manager App**: Download the latest **BakaSU Manager APK** from the [BakaSU Releases](https://github.com/Baka-SU/BakaSU/releases).
 
 ---
 
-## 🚀 Installation Guide
+## Installation Guide
 
 > [!WARNING]
 > Unlocking your bootloader will wipe your device data and trip Samsung Knox (`0x1`). Always backup your critical files before flashing custom kernels.
@@ -56,13 +49,13 @@ Custom kernel for the **Samsung Galaxy A20s** with built-in **BakaSU (formerly k
 
 ---
 
-## 🛠️ Building from Source
+## Building from Source
 
-Builds are automated via **GitHub Actions** (`.github/workflows/kernel-build.yml`). Push to `dev` or trigger a manual dispatch to compile the kernel and package the AnyKernel3 zip.
+Build with **GitHub Actions** (`.github/workflows/kernel-build.yml`). Push to `dev` or trigger a manual dispatch to compile the kernel and package the AnyKernel3 zip.
 
 ---
 
-## 📜 Credits & Acknowledgements
+## Credits & Acknowledgements
 
 - [BakaSU](https://github.com/Baka-SU/BakaSU) by many contributors.
 - [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) by **rifsxd** and contributors.
