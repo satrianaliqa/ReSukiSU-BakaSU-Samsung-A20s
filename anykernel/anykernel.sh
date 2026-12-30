@@ -456,6 +456,44 @@ EOF
   ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + CNSS sepolicy + tuning)."
 }
 
+_a20s_volkey_choice() {
+  if ! command -v getevent >/dev/null 2>&1; then
+    return 0
+  fi
+  _ev_tmp="$AKHOME/.volkey_ev"
+  : > "$_ev_tmp"
+  getevent -l > "$_ev_tmp" 2>/dev/null &
+  _ev_pid=$!
+  _ev_rc=0
+  _ev_i=0
+  while [ "$_ev_i" -lt 5 ]; do
+    if grep -q "KEY_VOLUMEUP.*DOWN" "$_ev_tmp" 2>/dev/null; then
+      _ev_rc=0
+      break
+    fi
+    if grep -q "KEY_VOLUMEDOWN.*DOWN" "$_ev_tmp" 2>/dev/null; then
+      _ev_rc=1
+      break
+    fi
+    sleep 1
+    _ev_i=$((_ev_i + 1))
+  done
+  kill "$_ev_pid" 2>/dev/null || true
+  wait "$_ev_pid" 2>/dev/null || true
+  rm -f "$_ev_tmp"
+  return "$_ev_rc"
+}
+
+_a20s_strip_cmdline_param() {
+  _scp_key="$1"
+  if [ -f "$SPLITIMG/cmdline.txt" ]; then
+    sed -i -e "s;${_scp_key}=[^ ]*;;g" -e 's;^[ \t]*;;' -e 's;  *; ;g' -e 's;[ \t]*$;;' "$SPLITIMG/cmdline.txt"
+  elif [ -f "$SPLITIMG/header" ]; then
+    _scp_line="$(grep "^cmdline=" "$SPLITIMG/header" | cut -d= -f2- | sed -e "s;${_scp_key}=[^ ]*;;g" -e 's;^[ \t]*;;' -e 's;  *; ;g' -e 's;[ \t]*$;;')"
+    sed -i "s|^cmdline=.*|cmdline=${_scp_line}|" "$SPLITIMG/header"
+  fi
+}
+
 a20s_check_emmc_health() {
   _lt_path="/sys/block/mmcblk0/device/life_time"
   _eol_path="/sys/block/mmcblk0/device/pre_eol_info"
@@ -483,10 +521,21 @@ EOF
     ui_print " [!] eMMC HEALTH WARNING (JEDEC >100%)"
     ui_print "     life_time: ${_lt_raw:-n/a} | pre_eol: ${_eol_raw:-n/a}"
     ui_print "     eMMC exceeded estimated lifetime."
-    ui_print "     Auto-Protect will disable CMDQ at boot"
-    ui_print "     to prevent page-cache corruption &"
-    ui_print "     bootloops. Back up important data!"
+    ui_print "     Recommended: disable CMDQ to prevent"
+    ui_print "     page-cache corruption & bootloops."
+    ui_print " "
+    ui_print " [Vol UP]   = YES - Disable CMDQ (Default)"
+    ui_print " [Vol DOWN] = NO  - Keep CMDQ enabled"
+    ui_print " Auto-selecting YES in 5 seconds..."
     ui_print "=========================================="
+    if _a20s_volkey_choice; then
+      ui_print "-> Selected: YES (Auto-Protect active: CMDQ disabled)."
+      _a20s_strip_cmdline_param "mmc_core.force_cmdq"
+    else
+      ui_print "-> Selected: NO (User override: keeping CMDQ enabled)."
+      _a20s_strip_cmdline_param "sdhci_msm.nocmdq"
+      patch_cmdline "mmc_core.force_cmdq" "mmc_core.force_cmdq=1"
+    fi
   else
     ui_print "- eMMC health OK (life_time: ${_lt_raw:-n/a}, pre_eol: ${_eol_raw:-n/a}) - CMDQ active."
   fi
@@ -497,6 +546,7 @@ EOF
 ui_print "- Target boot partition: $BLOCK";
 a20s_precheck_boot "$BLOCK" "$AKHOME";
 split_boot;
+a20s_check_emmc_health;
 flash_boot;
 
 # Free AK3 temp files before running in-place SignerVer02 / AVB footer fix
@@ -506,5 +556,4 @@ ui_print " ";
 ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
 a20s_fix_boot_image "$BLOCK" "$AKHOME";
 a20s_install_boot_helpers;
-a20s_check_emmc_health;
 ## end boot install
