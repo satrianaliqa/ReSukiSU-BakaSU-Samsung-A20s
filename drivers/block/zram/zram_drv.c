@@ -1260,15 +1260,14 @@ static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
 	zram_slot_lock(zram, index);
 	if (zram_test_flag(zram, index, ZRAM_WB)) {
 		struct bio_vec bvec;
+		unsigned long blk_idx = zram_get_element(zram, index);
 
 		zram_slot_unlock(zram, index);
 
 		bvec.bv_page = page;
 		bvec.bv_len = PAGE_SIZE;
 		bvec.bv_offset = 0;
-		return read_from_bdev(zram, &bvec,
-				zram_get_element(zram, index),
-				bio, partial_io);
+		return read_from_bdev(zram, &bvec, blk_idx, bio, partial_io);
 	}
 
 	handle = zram_get_handle(zram, index);
@@ -1350,6 +1349,7 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 	unsigned long alloced_pages;
 	unsigned long handle = 0;
 	unsigned int comp_len = 0;
+	unsigned int alloc_len = 0;
 	void *src, *dst, *mem;
 	struct zcomp_strm *zstrm;
 	struct page *page = bvec->bv_page;
@@ -1381,6 +1381,11 @@ compress_again:
 
 	if (comp_len >= huge_class_size)
 		comp_len = PAGE_SIZE;
+	if (handle && comp_len > alloc_len) {
+		zs_free(zram->mem_pool, handle);
+		handle = 0;
+		alloc_len = 0;
+	}
 	/*
 	 * handle allocation has 2 paths:
 	 * a) fast path is executed with preemption disabled (for
@@ -1407,8 +1412,10 @@ compress_again:
 		handle = zs_malloc(zram->mem_pool, comp_len,
 				GFP_NOIO | __GFP_HIGHMEM |
 				__GFP_MOVABLE | __GFP_CMA);
-		if (handle)
+		if (handle) {
+			alloc_len = comp_len;
 			goto compress_again;
+		}
 		return -ENOMEM;
 	}
 
