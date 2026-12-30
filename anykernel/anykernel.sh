@@ -456,6 +456,42 @@ EOF
   ui_print "- Installed universal A20s boot helpers (Keymaster HMAC + CNSS sepolicy + tuning)."
 }
 
+a20s_check_emmc_health() {
+  _lt_path="/sys/block/mmcblk0/device/life_time"
+  _eol_path="/sys/block/mmcblk0/device/pre_eol_info"
+  [ -r "$_lt_path" ] || [ -r "$_eol_path" ] || return 0
+
+  _lt_raw="$(cat "$_lt_path" 2>/dev/null | tr -s ' \t' ' ' | sed 's/^ //; s/ $//')"
+  _eol_raw="$(cat "$_eol_path" 2>/dev/null | tr -d ' \r\n\t')"
+
+  _lt_a_hex=""; _lt_b_hex=""
+  read -r _lt_a_hex _lt_b_hex _lt_rest << EOF
+$_lt_raw
+EOF
+  _lt_a_hex="${_lt_a_hex#0x}"; _lt_a_hex="${_lt_a_hex#0X}"
+  _lt_b_hex="${_lt_b_hex#0x}"; _lt_b_hex="${_lt_b_hex#0X}"
+  _eol_hex="${_eol_raw#0x}"; _eol_hex="${_eol_hex#0X}"
+
+  _lt_a=0; _lt_b=0; _eol=0
+  case "$_lt_a_hex" in ""|*[!0-9a-fA-F]*) ;; *) _lt_a=$(( 0x$_lt_a_hex )) ;; esac
+  case "$_lt_b_hex" in ""|*[!0-9a-fA-F]*) ;; *) _lt_b=$(( 0x$_lt_b_hex )) ;; esac
+  case "$_eol_hex" in ""|*[!0-9a-fA-F]*) ;; *) _eol=$(( 0x$_eol_hex )) ;; esac
+
+  ui_print " "
+  if [ "$_lt_a" -ge 11 ] || [ "$_lt_b" -ge 11 ] || [ "$_eol" -ge 3 ]; then
+    ui_print "=========================================="
+    ui_print " [!] eMMC HEALTH WARNING (JEDEC >100%)"
+    ui_print "     life_time: ${_lt_raw:-n/a} | pre_eol: ${_eol_raw:-n/a}"
+    ui_print "     eMMC exceeded estimated lifetime."
+    ui_print "     Auto-Protect will disable CMDQ at boot"
+    ui_print "     to prevent page-cache corruption &"
+    ui_print "     bootloops. Back up important data!"
+    ui_print "=========================================="
+  else
+    ui_print "- eMMC health OK (life_time: ${_lt_raw:-n/a}, pre_eol: ${_eol_raw:-n/a}) - CMDQ active."
+  fi
+}
+
 # boot install
 # Use split_boot & flash_boot to skip ramdisk unpack/repack for SAR / non-ramdisk boot image
 ui_print "- Target boot partition: $BLOCK";
@@ -470,4 +506,5 @@ ui_print " ";
 ui_print "- Checking Samsung Secure Check Fail fix (SignerVer02)...";
 a20s_fix_boot_image "$BLOCK" "$AKHOME";
 a20s_install_boot_helpers;
+a20s_check_emmc_health;
 ## end boot install
