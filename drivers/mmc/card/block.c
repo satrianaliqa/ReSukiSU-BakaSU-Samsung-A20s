@@ -4478,6 +4478,13 @@ static int mmc_blk_cmdq_issue_rq(struct mmc_queue *mq, struct request *req)
 			if (ret == -EBUSY || ret == -EAGAIN) {
 				mmc_blk_cmdq_requeue_rw_rq(mq, req);
 				mmc_put_card(host->card);
+			} else if (ret == -EINVAL) {
+				/*
+				 * mmc_cmdq_down_rwsem() returns -EINVAL when
+				 * the error handler already invalidated and
+				 * requeued this request; do not double-end it.
+				 */
+				mmc_put_card(host->card);
 			} else if (ret) {
 				/*
 				 * Complete any unhandled error and release
