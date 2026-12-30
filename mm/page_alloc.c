@@ -1096,12 +1096,12 @@ static inline bool bulkfree_pcp_prepare(struct page *page)
 #else
 static bool free_pcp_prepare(struct page *page)
 {
-	return free_pages_prepare(page, 0, false);
+	return free_pages_prepare(page, 0, true);
 }
 
 static bool bulkfree_pcp_prepare(struct page *page)
 {
-	return free_pages_check(page);
+	return false;
 }
 #endif /* CONFIG_DEBUG_VM */
 
@@ -1744,11 +1744,11 @@ static bool check_new_pcp(struct page *page)
 #else
 static bool check_pcp_refill(struct page *page)
 {
-	return check_new_page(page);
+	return false;
 }
 static bool check_new_pcp(struct page *page)
 {
-	return false;
+	return check_new_page(page);
 }
 #endif /* CONFIG_DEBUG_VM */
 
@@ -2428,6 +2428,7 @@ void drain_local_pages(void *z)
  */
 void drain_all_pages(struct zone *zone)
 {
+	static DEFINE_MUTEX(pcpu_drain_mutex);
 	int cpu;
 
 	/*
@@ -2442,6 +2443,7 @@ void drain_all_pages(struct zone *zone)
 	 * cpu to drain that CPU pcps and on_each_cpu_mask
 	 * disables preemption as part of its processing
 	 */
+	mutex_lock(&pcpu_drain_mutex);
 	for_each_online_cpu(cpu) {
 		struct per_cpu_pageset *pcp;
 		struct zone *z;
@@ -2467,6 +2469,7 @@ void drain_all_pages(struct zone *zone)
 			cpumask_clear_cpu(cpu, &cpus_with_pcps);
 	}
 	on_each_cpu_mask(&cpus_with_pcps, drain_local_pages, zone, 1);
+	mutex_unlock(&pcpu_drain_mutex);
 }
 
 #ifdef CONFIG_HIBERNATION
