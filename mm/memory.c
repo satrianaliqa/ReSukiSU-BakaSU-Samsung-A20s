@@ -3921,203 +3921,21 @@ static int __handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
 int __handle_speculative_fault(struct mm_struct *mm, unsigned long address,
 			       unsigned int flags, struct vm_area_struct **vma)
 {
-	struct fault_env fe = {
-		.address = address,
-	};
-	pgd_t *pgd, pgdval;
-	pud_t *pud, pudval;
-	int seq, ret;
-
-	/* Clear flags that may lead to release the mmap_sem to retry */
-	flags &= ~(FAULT_FLAG_ALLOW_RETRY|FAULT_FLAG_KILLABLE);
-	flags |= FAULT_FLAG_SPECULATIVE;
-
-	*vma = get_vma(mm, address);
-	if (!*vma)
-		return VM_FAULT_RETRY;
-	fe.vma = *vma;
-
-	/* rmb <-> seqlock,vma_rb_erase() */
-	seq = raw_read_seqcount(&fe.vma->vm_sequence);
-	if (seq & 1) {
-		trace_spf_vma_changed(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
 	/*
-	 * Can't call vm_ops service has we don't know what they would do
-	 * with the VMA.
-	 * This include huge page from hugetlbfs.
-	 */
-	if (fe.vma->vm_ops) {
-		trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	/*
-	 * __anon_vma_prepare() requires the mmap_sem to be held
-	 * because vm_next and vm_prev must be safe. This can't be guaranteed
-	 * in the speculative path.
-	 */
-	if (unlikely(!fe.vma->anon_vma)) {
-		trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	fe.vma_flags = READ_ONCE(fe.vma->vm_flags);
-	fe.vma_page_prot = READ_ONCE(fe.vma->vm_page_prot);
-
-	/* Can't call userland page fault handler in the speculative path */
-	if (unlikely(fe.vma_flags & VM_UFFD_MISSING)) {
-		trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	if (fe.vma_flags & VM_GROWSDOWN || fe.vma_flags & VM_GROWSUP) {
-		/*
-		 * This could be detected by the check address against VMA's
-		 * boundaries but we want to trace it as not supported instead
-		 * of changed.
-		 */
-		trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	if (address < READ_ONCE(fe.vma->vm_start)
-	    || READ_ONCE(fe.vma->vm_end) <= address) {
-		trace_spf_vma_changed(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	if (!arch_vma_access_permitted(fe.vma, flags & FAULT_FLAG_WRITE,
-				       flags & FAULT_FLAG_INSTRUCTION,
-				       flags & FAULT_FLAG_REMOTE))
-		goto out_segv;
-
-	/* This is one is required to check that the VMA has write access set */
-	if (flags & FAULT_FLAG_WRITE) {
-		if (unlikely(!(fe.vma_flags & VM_WRITE)))
-			goto out_segv;
-	} else if (unlikely(!(fe.vma_flags & (VM_READ|VM_EXEC|VM_WRITE))))
-		goto out_segv;
-
-#ifdef CONFIG_NUMA
-	struct mempolicy *pol;
-
-	/*
-	 * MPOL_INTERLEAVE implies additional checks in
-	 * mpol_misplaced() which are not compatible with the
-	 *speculative page fault processing.
-	 */
-	pol = __get_vma_policy(fe.vma, address);
-	if (!pol)
-		pol = get_task_policy(current);
-
-	if (pol && pol->mode == MPOL_INTERLEAVE) {
-		trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-#endif
-
-	/*
-	 * Do a speculative lookup of the PTE entry.
-	 */
-	local_irq_disable();
-	pgd = pgd_offset(mm, address);
-	pgdval = READ_ONCE(*pgd);
-	if (pgd_none(pgdval) || unlikely(pgd_bad(pgdval)))
-		goto out_walk;
-
-	pud = pud_offset(pgd, address);
-	pudval = READ_ONCE(*pud);
-	if (pud_none(pudval) || unlikely(pud_bad(pudval)))
-		goto out_walk;
-
-	fe.pmd = pmd_offset(pud, address);
-	fe.orig_pmd = READ_ONCE(*fe.pmd);
-	/*
-	 * pmd_none could mean that a hugepage collapse is in progress
-	 * in our back as collapse_huge_page() mark it before
-	 * invalidating the pte (which is done once the IPI is catched
-	 * by all CPU and we have interrupt disabled).
-	 * For this reason we cannot handle THP in a speculative way since we
-	 * can't safely indentify an in progress collapse operation done in our
-	 * back on that PMD.
-	 * Regarding the order of the following checks, see comment in
-	 * pmd_devmap_trans_unstable()
-	 */
-	if (unlikely(pmd_devmap(fe.orig_pmd) ||
-		     pmd_none(fe.orig_pmd) || pmd_trans_huge(fe.orig_pmd)))
-		goto out_walk;
-
-	/*
-	 * The above does not allocate/instantiate page-tables because doing so
-	 * would lead to the possibility of instantiating page-tables after
-	 * free_pgtables() -- and consequently leaking them.
+	 * This 4.9 speculative page fault backport contains unpatched races:
+	 *  - do_anonymous_page() calls pte_alloc() without mmap_sem (PMD UAF)
+	 *  - do_swap_page() calls migration_entry_wait() without mmap_sem (UAF)
+	 *  - non-atomic vm_write_begin() in MADV_DONTNEED/MADV_FREE can invert
+	 *    vma->vm_sequence parity under shared mmap_sem
+	 *  - out_segv lacks seqcount retry and ARM64 omits FAULT_FLAG_INSTRUCTION
+	 *  - anon_vma_prepare() on a detached VMA / unsnapshotted vm_start+pgoff
 	 *
-	 * The result is that we take at least one !speculative fault per PMD
-	 * in order to instantiate it.
+	 * Keep CONFIG_SPECULATIVE_PAGE_FAULT=y in defconfig so struct mm_struct
+	 * and struct vm_area_struct layouts (and stock vendor module MODVERSIONS
+	 * CRCs) remain unchanged, and always fall back to the mmap_sem path.
 	 */
-
-	fe.pte = pte_offset_map(fe.pmd, address);
-	fe.orig_pte = READ_ONCE(*fe.pte);
-	barrier(); /* See comment in handle_pte_fault() */
-	if (pte_none(fe.orig_pte)) {
-		pte_unmap(fe.pte);
-		fe.pte = NULL;
-	}
-
-	fe.sequence = seq;
-	fe.flags = flags;
-
-	local_irq_enable();
-
-	/*
-	 * We need to re-validate the VMA after checking the bounds, otherwise
-	 * we might have a false positive on the bounds.
-	 */
-	if (read_seqcount_retry(&fe.vma->vm_sequence, seq)) {
-		trace_spf_vma_changed(_RET_IP_, fe.vma, address);
-		return VM_FAULT_RETRY;
-	}
-
-	mem_cgroup_oom_enable();
-	ret = handle_pte_fault(&fe);
-	mem_cgroup_oom_disable();
-
-	/*
-	 * If there is no need to retry, don't return the vma to the caller.
-	 */
-	if (ret != VM_FAULT_RETRY) {
-		count_vm_event(SPECULATIVE_PGFAULT);
-		put_vma(fe.vma);
-		*vma = NULL;
-	}
-
-	/*
-	 * The task may have entered a memcg OOM situation but
-	 * if the allocation error was handled gracefully (no
-	 * VM_FAULT_OOM), there is no need to kill anything.
-	 * Just clean up the OOM state peacefully.
-	 */
-	if (task_in_memcg_oom(current) && !(ret & VM_FAULT_OOM))
-		mem_cgroup_oom_synchronize(false);
-	return ret;
-
-out_walk:
-	trace_spf_vma_notsup(_RET_IP_, fe.vma, address);
-	local_irq_enable();
-	return VM_FAULT_RETRY;
-
-out_segv:
-	trace_spf_vma_access(_RET_IP_, fe.vma, address);
-	/*
-	 * We don't return VM_FAULT_RETRY so the caller is not expected to
-	 * retrieve the fetched VMA.
-	 */
-	put_vma(fe.vma);
 	*vma = NULL;
-	return VM_FAULT_SIGSEGV;
+	return VM_FAULT_RETRY;
 }
 
 /*
