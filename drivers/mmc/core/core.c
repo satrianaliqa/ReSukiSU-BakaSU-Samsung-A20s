@@ -1260,7 +1260,8 @@ static int mmc_start_request(struct mmc_host *host, struct mmc_request *mrq)
 	return 0;
 }
 
-static int mmc_cmdq_check_retune(struct mmc_host *host)
+static int mmc_cmdq_check_retune(struct mmc_host *host,
+				 struct mmc_request *mrq)
 {
 	bool cmdq_mode;
 	int err = 0;
@@ -1272,6 +1273,29 @@ static int mmc_cmdq_check_retune(struct mmc_host *host)
 
 	cmdq_mode = mmc_card_cmdq(host->card);
 	if (cmdq_mode) {
+		if (mrq && mrq->cmdq_req) {
+			unsigned long other_mask = ~BIT(mrq->cmdq_req->tag);
+
+			if (host->cmdq_ctx.active_reqs & other_mask) {
+				long wait_ret;
+
+				wait_ret = wait_event_timeout(
+					host->cmdq_ctx.wait,
+					!(host->cmdq_ctx.active_reqs & other_mask) ||
+					test_bit(CMDQ_STATE_ERR,
+						 &host->cmdq_ctx.curr_state),
+					msecs_to_jiffies(5000));
+				if (!wait_ret ||
+				    test_bit(CMDQ_STATE_ERR,
+					     &host->cmdq_ctx.curr_state)) {
+					pr_warn("%s: %s: deferring retune (active=0x%lx)\n",
+						mmc_hostname(host), __func__,
+						host->cmdq_ctx.active_reqs);
+					return 0;
+				}
+			}
+		}
+
 		err = mmc_cmdq_halt(host, true);
 		if (err) {
 			pr_err("%s: %s: failed halting queue (%d)\n",
@@ -1326,7 +1350,7 @@ static int mmc_start_cmdq_request(struct mmc_host *host,
 	}
 
 	mmc_host_clk_hold(host);
-	mmc_cmdq_check_retune(host);
+	mmc_cmdq_check_retune(host, mrq);
 	if (likely(host->cmdq_ops->request)) {
 		ret = host->cmdq_ops->request(host, mrq);
 	} else {
@@ -1848,15 +1872,17 @@ int mmc_cmdq_halt(struct mmc_host *host, bool halt)
 
 	mmc_host_clk_hold(host);
 	if (host->cmdq_ops->halt) {
+		if (!halt)
+			mmc_host_clr_halt(host);
 		err = host->cmdq_ops->halt(host, halt);
 		if (!err && host->ops->notify_halt)
 			host->ops->notify_halt(host, halt);
 		if (!err && halt)
 			mmc_host_set_halt(host);
-		else if (!err && !halt) {
-			mmc_host_clr_halt(host);
+		else if (!err && !halt)
 			wake_up(&host->cmdq_ctx.wait);
-		}
+		else if (err && !halt)
+			mmc_host_set_halt(host);
 	} else {
 		err = -ENOSYS;
 	}

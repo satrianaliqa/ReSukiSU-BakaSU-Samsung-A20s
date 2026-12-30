@@ -443,15 +443,24 @@ static int cmdq_enable(struct mmc_host *mmc)
 	}
 
 	cmdq_writel(cq_host, cqcfg, CQCFG);
-	/* enable CQ_HOST */
+	/*
+	 * Qualcomm SDHC v5.10 ignores CQTDLBA/CQTDLBAU/CQISTE/CQISGE/CQSSC*
+	 * writes while CQ_ENABLE is 0, so enable CQ_HOST before programming
+	 * them and clear CQ_ENABLE if TDL allocation fails.
+	 */
 	cmdq_writel(cq_host, cmdq_readl(cq_host, CQCFG) | CQ_ENABLE,
 		    CQCFG);
+	wmb();
 
 	if (!cq_host->desc_base ||
 			!cq_host->trans_desc_base) {
 		err = cmdq_host_alloc_tdl(cq_host);
-		if (err)
+		if (err) {
+			cmdq_writel(cq_host,
+				    cmdq_readl(cq_host, CQCFG) & ~CQ_ENABLE,
+				    CQCFG);
 			goto pm_ref_count;
+		}
 	}
 
 	cmdq_writel(cq_host, lower_32_bits(cq_host->desc_dma_base), CQTDLBA);
@@ -1197,11 +1206,12 @@ skip_cqterri:
 		 */
 		cmdq_writel(cq_host, comp_status, CQTCN);
 		/*
-		 * A write memory barrier is necessary to guarantee that CQTCN
-		 * gets cleared first before next doorbell for the same tag is
-		 * set but that is already achieved by the barrier present
-		 * before setting doorbell, hence one is not needed here.
+		 * Flush the posted CQTCN clear on this CPU before notifying
+		 * upper layers so a different CPU reusing the same tag cannot
+		 * observe a stale completion notification.
 		 */
+		wmb();
+		(void)cmdq_readl(cq_host, CQTCN);
 		for_each_set_bit(tag, &comp_status, cq_host->num_slots) {
 			mrq = get_req_by_tag(cq_host, tag);
 			if (!((mrq->cmd && mrq->cmd->error) ||
@@ -1249,6 +1259,7 @@ static int cmdq_halt_poll(struct mmc_host *mmc, bool halt)
 			cq_host->ops->clear_set_irqs(mmc, true);
 		cmdq_writel(cq_host, cmdq_readl(cq_host, CQCTL) & ~HALT,
 			    CQCTL);
+		wmb();
 		mmc_host_clr_halt(mmc);
 		return 0;
 	}
@@ -1286,8 +1297,10 @@ static int cmdq_halt(struct mmc_host *mmc, bool halt)
 	cmdq_runtime_pm_get(cq_host);
 	if (halt) {
 		while (retries) {
+			reinit_completion(&cq_host->halt_comp);
 			cmdq_writel(cq_host, cmdq_readl(cq_host, CQCTL) | HALT,
 				    CQCTL);
+			wmb();
 			ret = wait_for_completion_timeout(&cq_host->halt_comp,
 					  msecs_to_jiffies(HALT_TIMEOUT_MS));
 			if (!ret) {
@@ -1331,6 +1344,7 @@ static int cmdq_halt(struct mmc_host *mmc, bool halt)
 		MMC_TRACE(mmc, "%s: unhalt done\n", __func__);
 		cmdq_writel(cq_host, cmdq_readl(cq_host, CQCTL) & ~HALT,
 			    CQCTL);
+		wmb();
 	}
 	cmdq_runtime_pm_put(cq_host);
 	return ret;

@@ -3618,9 +3618,17 @@ int mmc_blk_cmdq_issue_flush_rq(struct mmc_queue *mq, struct request *req)
 	if (err) {
 		pr_err("%s: failed (%d) preparing flush req\n",
 		       mmc_hostname(host), err);
+		clear_bit(CMDQ_STATE_DCMD_ACTIVE, &ctx_info->curr_state);
+		WARN_ON(!test_and_clear_bit(req->tag,
+				&host->cmdq_ctx.active_reqs));
 		return err;
 	}
 	err = mmc_blk_cmdq_start_req(card->host, cmdq_req);
+	if (err) {
+		clear_bit(CMDQ_STATE_DCMD_ACTIVE, &ctx_info->curr_state);
+		WARN_ON(!test_and_clear_bit(req->tag,
+				&host->cmdq_ctx.active_reqs));
+	}
 	return err;
 }
 EXPORT_SYMBOL(mmc_blk_cmdq_issue_flush_rq);
@@ -3989,17 +3997,20 @@ void mmc_blk_cmdq_complete_rq(struct request *rq)
 		goto out;
 	}
 
-	/* clear pending request */
-	BUG_ON(!test_and_clear_bit(cmdq_req->tag,
-				   &ctx_info->active_reqs));
-	if (cmdq_req->cmdq_req_flags & DCMD)
-		is_dcmd = true;
-	else
-		BUG_ON(!test_and_clear_bit(cmdq_req->tag,
-					 &ctx_info->data_active_reqs));
+	is_dcmd = !!(cmdq_req->cmdq_req_flags & DCMD);
 	if (!is_dcmd)
 		mmc_cmdq_post_req(host, cmdq_req->tag, err);
-	if (cmdq_req->cmdq_req_flags & DCMD) {
+
+	/*
+	 * Clear active_reqs only after mmc_cmdq_post_req() (dma_unmap_sg)
+	 * finishes, and before blk_end_request() releases the block tag.
+	 */
+	BUG_ON(!test_and_clear_bit(cmdq_req->tag,
+				   &ctx_info->active_reqs));
+	if (!is_dcmd)
+		BUG_ON(!test_and_clear_bit(cmdq_req->tag,
+					 &ctx_info->data_active_reqs));
+	if (is_dcmd) {
 		clear_bit(CMDQ_STATE_DCMD_ACTIVE, &ctx_info->curr_state);
 		blk_end_request_all(rq, err);
 		goto out;
@@ -4450,6 +4461,8 @@ static int mmc_blk_cmdq_issue_rq(struct mmc_queue *mq, struct request *req)
 				ret = mmc_blk_cmdq_issue_discard_rq(mq, req);
 		} else if (req_op(req) == REQ_OP_FLUSH) {
 			ret = mmc_blk_cmdq_issue_flush_rq(mq, req);
+			if (ret)
+				goto out;
 		} else {
 			ret = mmc_blk_cmdq_issue_rw_rq(mq, req);
 			/*
@@ -4465,11 +4478,10 @@ static int mmc_blk_cmdq_issue_rq(struct mmc_queue *mq, struct request *req)
 			if (ret == -EBUSY || ret == -EAGAIN) {
 				mmc_blk_cmdq_requeue_rw_rq(mq, req);
 				mmc_put_card(host->card);
-			} else if (ret == -ENOMEM) {
+			} else if (ret) {
 				/*
-				 * Elaborate error handling is not needed for
-				 * system errors. Let the higher layer decide
-				 * on the next steps.
+				 * Complete any unhandled error and release
+				 * the card reference to avoid leaking req/tag.
 				 */
 				goto out;
 			}

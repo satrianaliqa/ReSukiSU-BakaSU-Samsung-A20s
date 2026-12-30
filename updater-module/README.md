@@ -1,4 +1,4 @@
-# A20s Smart Kernel Updater v2.0.0 (BakaSU / KernelSU Module)
+# A20s Smart Kernel Updater v2.0.1 (BakaSU / KernelSU Module)
 
 Modul opsional **Notify-Only** pure `/system/bin/sh` + **WebUI** terintegrasi di BakaSU / KernelSU Manager untuk mengecek dan memperbarui kernel Samsung Galaxy A20s (`SM-A207F/M/0`) **serta modul updater itu sendiri** dari GitHub Releases (`satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s`).
 

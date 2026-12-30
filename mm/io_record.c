@@ -26,6 +26,7 @@
 #include <linux/cleancache.h>
 #include <linux/rmap.h>
 #include <linux/module.h>
+#include <linux/delay.h>
 #include <linux/io_record.h>
 #include "internal.h"
 
@@ -99,20 +100,22 @@ int fill_result_buf(int start_idx, int end_idx)
 
 	/* fill the result buf using the record buf */
 	for (i = start_idx; i < end_idx; i++) {
+		u64 prev_end, cur_end;
+
 		if (prev_offset == -1) {
 			prev_offset = record_buf[i].offset;
 			max_size = record_buf[i].nr_pages;
 			continue;
 		}
+		prev_end = (u64)prev_offset + (u64)max_size;
+		cur_end = (u64)record_buf[i].offset +
+			  (u64)record_buf[i].nr_pages;
 		/* in the last range */
-		if ((prev_offset + max_size) >=
-		    (record_buf[i].offset + record_buf[i].nr_pages)) {
+		if (prev_end >= cur_end) {
 			continue;
 		} else {
-			if ((prev_offset + max_size) >= record_buf[i].offset) {
-				max_size = (record_buf[i].offset +
-					   record_buf[i].nr_pages) -
-					   prev_offset;
+			if (prev_end >= (u64)record_buf[i].offset) {
+				max_size = cur_end - (u64)prev_offset;
 			} else {
 				write_to_result_buf(&prev_offset,
 						    sizeof(int));
@@ -235,10 +238,14 @@ bool start_record(int pid)
 	bool ret = false;
 
 	mutex_lock(&status_lock);
-	if (!change_status_if_valid(IO_RECORD_START))
+	if (!record_buf || current_status != IO_RECORD_INIT)
 		goto out;
 
 	set_record_target(pid);
+	if (!change_status_if_valid(IO_RECORD_START)) {
+		set_record_target(-1);
+		goto out;
+	}
 
 	ret = true;
 out:
@@ -327,7 +334,9 @@ bool post_processing_records(void)
 		fill_result_buf(start_idx, i);
 
 	/* fill the last magic to indicate end of result */
-	write_to_result_buf(&last_magic, sizeof(int));
+	if ((size_t)(result_buf_cursor - result_buf) + sizeof(int) <=
+	    RESULT_BUF_SIZE_IN_BYTES)
+		write_to_result_buf(&last_magic, sizeof(int));
 
 	if (!change_status_if_valid(IO_RECORD_POST_PROCESSING_DONE))
 		BUG_ON(1); /* this is the case not in consideration */
@@ -395,8 +404,15 @@ bool forced_init_record(void)
 retry:
 	loopnum++;
 	ret = init_record();
-	if (!ret)
+	if (!ret) {
+		if (loopnum >= 1000) {
+			pr_err("%s,%d: timed out after %d retries\n",
+			       __func__, __LINE__, loopnum);
+			goto out;
+		}
+		msleep(1);
 		goto retry;
+	}
 
 	if (loopnum > 1)
 		pr_err("%s,%d: loopnum %d\n", __func__, __LINE__, loopnum);

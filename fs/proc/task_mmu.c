@@ -1767,7 +1767,7 @@ static int reclaim_pte_range(pmd_t *pmd, unsigned long addr,
 	int isolated;
 	int reclaimed;
 
-	split_huge_pmd(vma, addr, pmd);
+	split_huge_pmd(vma, pmd, addr);
 	if (pmd_trans_unstable(pmd) || !rp->nr_to_reclaim)
 		return 0;
 cont:
@@ -1942,8 +1942,7 @@ static ssize_t reclaim_write(struct file *file, const char __user *buf,
 
 	down_read(&mm->mmap_sem);
 	if (type == RECLAIM_RANGE) {
-		vma = find_vma(mm, start);
-		while (vma) {
+		for (vma = find_vma(mm, start); vma; vma = vma->vm_next) {
 			if (vma->vm_start > end)
 				break;
 			if (is_vm_hugetlb_page(vma))
@@ -1953,7 +1952,6 @@ static ssize_t reclaim_write(struct file *file, const char __user *buf,
 			walk_page_range(max(vma->vm_start, start),
 					min(vma->vm_end, end),
 					&reclaim_walk);
-			vma = vma->vm_next;
 		}
 	} else {
 		for (vma = mm->mmap; vma; vma = vma->vm_next) {
@@ -2363,8 +2361,10 @@ static int pid_filemap_list_open(struct inode *inode, struct file *file)
 
 	if (!priv)
 		return -ENOMEM;
-	if (!try_to_get_filemap_fd())
+	if (!try_to_get_filemap_fd()) {
+		seq_release_private(inode, file);
 		return -EINVAL;
+	}
 
 	priv->maps_private.inode = inode;
 	priv->maps_private.mm = proc_mem_open(inode, PTRACE_MODE_READ);
