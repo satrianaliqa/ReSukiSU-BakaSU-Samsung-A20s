@@ -705,6 +705,25 @@ static int mmc_decode_ext_csd(struct mmc_card *card, u8 *ext_csd)
 			ext_csd[EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_A];
 		card->ext_csd.device_life_time_est_typ_b =
 			ext_csd[EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_B];
+
+		/*
+		 * JEDEC JESD84-B51: life_time 0x0B = exceeded maximum estimated
+		 * device life time; pre_eol_info 0x03 = Urgent. Auto-disable
+		 * CMDQ on critically worn eMMC to prevent multi-slot page-cache
+		 * corruption while keeping full CMDQ performance on healthy cards.
+		 */
+		if (card->ext_csd.cmdq_support &&
+		    (card->ext_csd.device_life_time_est_typ_a >= 0x0b ||
+		     card->ext_csd.device_life_time_est_typ_b >= 0x0b ||
+		     card->ext_csd.pre_eol_info >= 0x03)) {
+			pr_warn("%s: eMMC wear critical (life_time=0x%02x/0x%02x pre_eol=0x%02x); disabling CMDQ for data safety\n",
+				mmc_hostname(card->host),
+				card->ext_csd.device_life_time_est_typ_a,
+				card->ext_csd.device_life_time_est_typ_b,
+				card->ext_csd.pre_eol_info);
+			card->ext_csd.cmdq_support = 0;
+			card->ext_csd.cmdq_depth = 0;
+		}
 	}
 
 	/* eMMC v5.1 or later */
