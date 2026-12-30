@@ -570,6 +570,13 @@ static void cmdq_reset(struct mmc_host *mmc, bool soft)
 		}
 	}
 
+	/*
+	 * Restore CQ_ENABLE before programming TDL/IRQ/RCA registers:
+	 * Qualcomm SDHC v5.10 hardware ignores those writes while
+	 * CQ_ENABLE is cleared.
+	 */
+	cmdq_writel(cq_host, cqcfg, CQCFG);
+
 	cmdq_writel(cq_host, tdlba, CQTDLBA);
 	cmdq_writel(cq_host, tdlbau, CQTDLBAU);
 
@@ -581,10 +588,9 @@ static void cmdq_reset(struct mmc_host *mmc, bool soft)
 	/* cq_host would use this rca to address the card */
 	cmdq_writel(cq_host, rca, CQSSC2);
 
-	/* ensure the writes are done before enabling CQE */
+	/* ensure the writes are done before continuing */
 	mb();
 
-	cmdq_writel(cq_host, cqcfg, CQCFG);
 	cmdq_runtime_pm_put(cq_host);
 	cq_host->enabled = true;
 	mmc_host_clr_cq_disable(mmc);

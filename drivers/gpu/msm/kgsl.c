@@ -315,20 +315,24 @@ kgsl_mem_entry_destroy(struct kref *kref)
 	if (memtype == KGSL_MEM_ENTRY_ION)
 		entry->memdesc.sgt = NULL;
 
-	if ((memtype == KGSL_MEM_ENTRY_USER)
-		&& !(entry->memdesc.flags & KGSL_MEMFLAGS_GPUREADONLY)) {
+	if (memtype == KGSL_MEM_ENTRY_USER && entry->memdesc.sgt) {
 		int i = 0, j;
 		struct scatterlist *sg;
-		struct page *page;
-		/*
-		 * Mark all of pages in the scatterlist as dirty since they
-		 * were writable by the GPU.
-		 */
+		struct page *page, *p;
+		bool dirty = !(entry->memdesc.flags & KGSL_MEMFLAGS_GPUREADONLY);
+
+		/* Unmap from GPU before dropping get_user_pages() refs. */
+		kgsl_mmu_put_gpuaddr(&entry->memdesc);
+
 		for_each_sg(entry->memdesc.sgt->sgl, sg,
 			    entry->memdesc.sgt->nents, i) {
 			page = sg_page(sg);
-			for (j = 0; j < (sg->length >> PAGE_SHIFT); j++)
-				set_page_dirty_lock(nth_page(page, j));
+			for (j = 0; j < (sg->length >> PAGE_SHIFT); j++) {
+				p = nth_page(page, j);
+				if (dirty)
+					set_page_dirty_lock(p);
+				put_page(p);
+			}
 		}
 	}
 
@@ -4230,8 +4234,10 @@ static void kgsl_gpumem_vm_open(struct vm_area_struct *vma)
 {
 	struct kgsl_mem_entry *entry = vma->vm_private_data;
 
-	if (kgsl_mem_entry_get(entry) == 0)
+	if (kgsl_mem_entry_get(entry) == 0) {
 		vma->vm_private_data = NULL;
+		return;
+	}
 
 	atomic_inc(&entry->map_count);
 }
