@@ -1859,6 +1859,8 @@ static int rmap_walk_anon(struct page *page, struct rmap_walk_control *rwc,
 
 	if (rwc->target_vma) {
 		unsigned long address = vma_address(page, rwc->target_vma);
+		if (address == -EFAULT)
+			return ret;
 		return rwc->rmap_one(page, rwc->target_vma, address, rwc->arg);
 	}
 
@@ -1933,9 +1935,11 @@ static int rmap_walk_file(struct page *page, struct rmap_walk_control *rwc,
 		i_mmap_lock_read(mapping);
 
 	if (rwc->target_vma) {
-               address = vma_address(page, rwc->target_vma);
-               ret = rwc->rmap_one(page, rwc->target_vma, address, rwc->arg);
-               goto done;
+		address = vma_address(page, rwc->target_vma);
+		if (address == -EFAULT)
+			goto done;
+		ret = rwc->rmap_one(page, rwc->target_vma, address, rwc->arg);
+		goto done;
 	}
 
 	vma_interval_tree_foreach(vma, &mapping->i_mmap, pgoff, pgoff) {
