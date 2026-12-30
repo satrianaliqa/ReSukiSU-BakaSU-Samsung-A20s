@@ -111,8 +111,11 @@ static int ion_cma_allocate(struct ion_heap *heap, struct ion_buffer *buffer,
 
 	info->is_cached = ION_IS_CACHED(flags);
 
-	ion_cma_get_sgtable(dev,
-			    info->table, info->cpu_addr, info->handle, len);
+	if (ion_cma_get_sgtable(dev, info->table, info->cpu_addr,
+				info->handle, len)) {
+		kfree(info->table);
+		goto free_mem;
+	}
 
 	/* Ensure memory is dma-ready - refer to ion_buffer_create() */
 	if (info->is_cached)
