@@ -443,12 +443,24 @@ static int cmdq_enable(struct mmc_host *mmc)
 	}
 
 	cmdq_writel(cq_host, cqcfg, CQCFG);
+	/*
+	 * Qualcomm SDHC v5.10 ignores CQTDLBA/CQTDLBAU/CQISTE/CQISGE/CQSSC*
+	 * writes while CQ_ENABLE is 0, so enable CQ_HOST before programming
+	 * them and clear CQ_ENABLE if TDL allocation fails.
+	 */
+	cmdq_writel(cq_host, cmdq_readl(cq_host, CQCFG) | CQ_ENABLE,
+		    CQCFG);
+	wmb();
 
 	if (!cq_host->desc_base ||
 			!cq_host->trans_desc_base) {
 		err = cmdq_host_alloc_tdl(cq_host);
-		if (err)
+		if (err) {
+			cmdq_writel(cq_host,
+				    cmdq_readl(cq_host, CQCFG) & ~CQ_ENABLE,
+				    CQCFG);
 			goto pm_ref_count;
+		}
 	}
 
 	cmdq_writel(cq_host, lower_32_bits(cq_host->desc_dma_base), CQTDLBA);
@@ -478,9 +490,6 @@ static int cmdq_enable(struct mmc_host *mmc)
 
 	/* ensure the writes are done before enabling CQE */
 	mb();
-	cmdq_writel(cq_host, cmdq_readl(cq_host, CQCFG) | CQ_ENABLE,
-		    CQCFG);
-	wmb();
 
 	cq_host->enabled = true;
 	mmc_host_clr_cq_disable(mmc);
