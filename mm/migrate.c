@@ -403,10 +403,10 @@ static inline bool buffer_migrate_lock_buffers(struct buffer_head *head,
  * 2 for pages with a mapping
  * 3 for pages with a mapping and PagePrivate/PagePrivate2 set.
  */
-int migrate_page_move_mapping(struct address_space *mapping,
+static int __migrate_page_move_mapping(struct address_space *mapping,
 		struct page *newpage, struct page *page,
 		struct buffer_head *head, enum migrate_mode mode,
-		int extra_count)
+		int extra_count, bool check_refs)
 {
 	struct zone *oldzone, *newzone;
 	int dirty;
@@ -454,11 +454,29 @@ int migrate_page_move_mapping(struct address_space *mapping,
 	 * the mapping back due to an elevated page count, we would have to
 	 * block waiting on other references to be dropped.
 	 */
-	if (mode == MIGRATE_ASYNC && head &&
+	if (!check_refs && mode == MIGRATE_ASYNC && head &&
 			!buffer_migrate_lock_buffers(head, mode)) {
 		page_ref_unfreeze(page, expected_count);
 		spin_unlock_irq(&mapping->tree_lock);
 		return -EAGAIN;
+	}
+
+	/*
+	 * For buffer_migrate_page_norefs(), buffers are already locked by the
+	 * caller holding one bh reference each. Abort migration if any buffer
+	 * has an external reference that could race with page replacement.
+	 */
+	if (check_refs && head) {
+		struct buffer_head *bh = head;
+
+		do {
+			if (atomic_read(&bh->b_count) > 1) {
+				page_ref_unfreeze(page, expected_count);
+				spin_unlock_irq(&mapping->tree_lock);
+				return -EAGAIN;
+			}
+			bh = bh->b_this_page;
+		} while (bh != head);
 	}
 
 	/*
@@ -522,6 +540,15 @@ int migrate_page_move_mapping(struct address_space *mapping,
 	local_irq_enable();
 
 	return MIGRATEPAGE_SUCCESS;
+}
+
+int migrate_page_move_mapping(struct address_space *mapping,
+		struct page *newpage, struct page *page,
+		struct buffer_head *head, enum migrate_mode mode,
+		int extra_count)
+{
+	return __migrate_page_move_mapping(mapping, newpage, page, head, mode,
+					   extra_count, false);
 }
 EXPORT_SYMBOL(migrate_page_move_mapping);
 
@@ -717,8 +744,9 @@ EXPORT_SYMBOL(migrate_page);
  * if the underlying filesystem guarantees that no other references to "page"
  * exist.
  */
-int buffer_migrate_page(struct address_space *mapping,
-		struct page *newpage, struct page *page, enum migrate_mode mode)
+static int __buffer_migrate_page(struct address_space *mapping,
+		struct page *newpage, struct page *page, enum migrate_mode mode,
+		bool check_refs)
 {
 	struct buffer_head *bh, *head;
 	int rc;
@@ -728,17 +756,30 @@ int buffer_migrate_page(struct address_space *mapping,
 
 	head = page_buffers(page);
 
-	rc = migrate_page_move_mapping(mapping, newpage, page, head, mode, 0);
+	if (check_refs && !buffer_migrate_lock_buffers(head, mode))
+		return -EAGAIN;
 
-	if (rc != MIGRATEPAGE_SUCCESS)
+	rc = __migrate_page_move_mapping(mapping, newpage, page, head, mode, 0,
+					 check_refs);
+
+	if (rc != MIGRATEPAGE_SUCCESS) {
+		if (check_refs) {
+			bh = head;
+			do {
+				unlock_buffer(bh);
+				put_bh(bh);
+				bh = bh->b_this_page;
+			} while (bh != head);
+		}
 		return rc;
+	}
 
 	/*
-	 * In the async case, migrate_page_move_mapping locked the buffers
-	 * with an IRQ-safe spinlock held. In the sync case, the buffers
-	 * need to be locked now
+	 * In the async case (when check_refs is false),
+	 * migrate_page_move_mapping locked the buffers with an IRQ-safe
+	 * spinlock held. In the sync case, the buffers need to be locked now.
 	 */
-	if (mode != MIGRATE_ASYNC)
+	if (!check_refs && mode != MIGRATE_ASYNC)
 		BUG_ON(!buffer_migrate_lock_buffers(head, mode));
 
 	ClearPagePrivate(page);
@@ -768,7 +809,24 @@ int buffer_migrate_page(struct address_space *mapping,
 
 	return MIGRATEPAGE_SUCCESS;
 }
+
+int buffer_migrate_page(struct address_space *mapping,
+		struct page *newpage, struct page *page, enum migrate_mode mode)
+{
+	return __buffer_migrate_page(mapping, newpage, page, mode, false);
+}
 EXPORT_SYMBOL(buffer_migrate_page);
+
+/*
+ * Same as buffer_migrate_page(), but checks that no buffer_head on the page
+ * carries an external reference (b_count > 1) while page refs are frozen.
+ */
+int buffer_migrate_page_norefs(struct address_space *mapping,
+		struct page *newpage, struct page *page, enum migrate_mode mode)
+{
+	return __buffer_migrate_page(mapping, newpage, page, mode, true);
+}
+EXPORT_SYMBOL(buffer_migrate_page_norefs);
 #endif
 
 /*
