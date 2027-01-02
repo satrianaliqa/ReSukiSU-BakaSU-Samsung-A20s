@@ -446,9 +446,12 @@ fi
 if [ -w /sys/block/mmcblk0/queue/read_ahead_kb ]; then
   echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null
 fi
+[ -w /sys/block/mmcblk0/queue/iostats ] && echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null
+[ -w /sys/block/mmcblk0/queue/add_random ] && echo 0 > /sys/block/mmcblk0/queue/add_random 2>/dev/null
 [ -w /proc/sys/vm/swappiness ] && echo 100 > /proc/sys/vm/swappiness 2>/dev/null
 [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
 [ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
+[ -w /proc/sys/vm/watermark_scale_factor ] && echo 50 > /proc/sys/vm/watermark_scale_factor 2>/dev/null
 EOF
   chmod 0755 /data/adb/service.d/99-a20s-tune.sh
   chown 0:0 /data/adb/service.d/99-a20s-tune.sh 2>/dev/null || true
