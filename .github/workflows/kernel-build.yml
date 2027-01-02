@@ -64,7 +64,7 @@ jobs:
       zip_name: ${{ steps.meta.outputs.zip_name }}
     steps:
       - name: Check out kernel
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
@@ -79,7 +79,7 @@ jobs:
 
       - name: Cache pinned LLVM and GCC toolchains
         id: toolchain-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: toolchain
           key: a20s-toolchain-bcb3006aae23242802deb6b7410c00a8f78f64f1
@@ -224,7 +224,7 @@ jobs:
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload kernel build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: a20s-kernel-${{ steps.meta.outputs.commit_sha }}
           if-no-files-found: error
@@ -249,7 +249,7 @@ jobs:
       attestations: write
     steps:
       - name: Download kernel build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: a20s-kernel-${{ needs.kernel-build.outputs.commit_sha }}
           path: out
@@ -317,7 +317,7 @@ jobs:
 
       - name: Generate SLSA build provenance attestation
         id: attest
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.release_prep.outputs.zip_path }}
 
