@@ -207,6 +207,19 @@
   </div>
 
   <div class="card">
+    <div class="row">
+      <div class="card-title" style="margin:0">Storage / eMMC Health</div>
+      <span id="eBadge" class="pill">Checking...</span>
+    </div>
+    <div style="margin-top:8px">
+      <div class="kv"><span>eMMC Chip</span><code id="eName">-</code></div>
+      <div class="kv"><span>JEDEC Life Time</span><code id="eLife">-</code></div>
+      <div class="kv"><span>Pre-EOL Status</span><code id="eEol">-</code></div>
+      <div class="kv"><span>CMDQ Mode</span><code id="eCmdq">-</code></div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="row" style="margin-bottom:8px">
       <div class="card-title" style="margin:0">Whats New? (Latest)</div>
       <span id="skipPill" class="pill" style="display:none"></span>
@@ -309,6 +322,25 @@ function render(s) {
     mb.className = s.latestModVer ? "pill ok" : "pill";
     btnM.textContent = "Module Already Latest";
     btnM.disabled = true;
+  }
+
+  document.getElementById("eName").textContent = s.emmcName || "-";
+  document.getElementById("eLife").textContent = s.emmcLifeTime || "-";
+  document.getElementById("eEol").textContent = s.emmcPreEol || "-";
+  const cmdqLabels = {
+    "active": "Active (Normal)",
+    "auto-protect": "Disabled (Auto-Protect)",
+    "forced": "Forced ON (Override)",
+    "disabled": "Disabled"
+  };
+  document.getElementById("eCmdq").textContent = cmdqLabels[s.emmcCmdqState] || s.emmcCmdqState || "-";
+  const eb = document.getElementById("eBadge");
+  if (s.emmcWearCritical) {
+    eb.textContent = "Wear Critical (>100%)";
+    eb.className = "pill warn";
+  } else {
+    eb.textContent = "Healthy";
+    eb.className = "pill ok";
   }
 
   const sp = document.getElementById("skipPill");

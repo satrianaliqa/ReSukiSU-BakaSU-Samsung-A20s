@@ -4169,13 +4169,13 @@ static int _regulator_showall_enabled(struct device *dev, void *data)
 							&slen, snames))
 					break;
 			}
-				pr_info("%s: %duV, 0x%x mode%s\n",
+				pr_debug("%s: %duV, 0x%x mode%s\n",
 					rdev_get_name(rdev),
 					_regulator_get_voltage(rdev),
 					__regulator_get_mode(rdev),
 					slen ? snames : ", null");
 		} else {
-			pr_info("%s enabled\n", rdev_get_name(rdev));
+			pr_debug("%s enabled\n", rdev_get_name(rdev));
 		}
 		*cnt = *cnt + 1;
 	}

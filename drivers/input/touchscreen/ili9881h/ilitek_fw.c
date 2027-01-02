@@ -20,6 +20,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
  */
 
+#include <linux/kmod.h>
 #include "ilitek.h"
 /* Firmware data with static array */
 //#include "ilitek_fw.h"
@@ -1150,6 +1151,19 @@ static int ilitek_tdd_fw_hex_open(u8 open_file_method, u8 *pfw)
 
 	switch (open_file_method) {
 	case REQUEST_FIRMWARE:
+		/*
+		 * Avoid calling request_firmware() during resume or while
+		 * usermodehelper is frozen (prevents WARN_ON/_request_firmware
+		 * and TAINT_WARN); caller falls back to built-in .ili firmware.
+		 */
+		if (idev->fw_upgrade_mode == UPGRADE_IRAM &&
+		    (idev->is_resume_load_fw || atomic_read(&idev->tp_sleep) != END))
+			return -EAGAIN;
+		if (usermodehelper_read_trylock()) {
+			ipio_info("usermodehelper unavailable, skip request_firmware\n");
+			return -EAGAIN;
+		}
+		usermodehelper_read_unlock();
 		if (request_firmware(&fw, idev->bin_name, idev->dev) < 0) {
 			ipio_err("Rquest firmware failed\n");
 			return -ENOMEM;
