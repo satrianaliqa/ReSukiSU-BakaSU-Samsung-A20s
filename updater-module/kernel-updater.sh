@@ -1,13 +1,13 @@
 #!/system/bin/sh
 # ==============================================================================
-# A20s Smart Kernel Updater v2.0.1 (Notify-Only + WebUI + Self-Update)
+# A20s Smart Kernel Updater v2.1.0 (Notify-Only + WebUI + Self-Update)
 # Pure /system/bin/sh — NO Termux, Python, or jq required.
 # Repo: satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s
 # ==============================================================================
 
 REPO="satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s"
 API_URL="https://api.github.com/repos/$REPO/releases/latest"
-UA="A20s-Kernel-Updater/2.0"
+UA="A20s-Kernel-Updater/2.1"
 MODID="a20s-kernel-updater"
 MODDIR="${0%/*}"
 MODULE_PROP="$MODDIR/module.prop"
@@ -658,6 +658,52 @@ do_check() {
     return 0
 }
 
+get_emmc_info() {
+    local lt_a_hex lt_b_hex lt_rest eol_hex lt_a lt_b eol force_p nocmdq_p cmdqd_up
+    EMMC_NAME="$(read_file /sys/block/mmcblk0/device/name)"
+    EMMC_LIFE_TIME="$(read_file /sys/block/mmcblk0/device/life_time | tr -s ' \t' ' ' | sed 's/^ //; s/ $//')"
+    EMMC_PRE_EOL="$(read_file /sys/block/mmcblk0/device/pre_eol_info | tr -d ' \t')"
+    [ -z "$EMMC_NAME" ] && EMMC_NAME="unknown"
+    [ -z "$EMMC_LIFE_TIME" ] && EMMC_LIFE_TIME=""
+    [ -z "$EMMC_PRE_EOL" ] && EMMC_PRE_EOL=""
+
+    lt_a_hex=""; lt_b_hex=""
+    read -r lt_a_hex lt_b_hex lt_rest <<EOF
+$EMMC_LIFE_TIME
+EOF
+    lt_a_hex="${lt_a_hex#0x}"; lt_a_hex="${lt_a_hex#0X}"
+    lt_b_hex="${lt_b_hex#0x}"; lt_b_hex="${lt_b_hex#0X}"
+    eol_hex="${EMMC_PRE_EOL#0x}"; eol_hex="${eol_hex#0X}"
+
+    lt_a=0; lt_b=0; eol=0
+    case "$lt_a_hex" in ""|*[!0-9a-fA-F]*) ;; *) lt_a=$(( 0x$lt_a_hex )) ;; esac
+    case "$lt_b_hex" in ""|*[!0-9a-fA-F]*) ;; *) lt_b=$(( 0x$lt_b_hex )) ;; esac
+    case "$eol_hex" in ""|*[!0-9a-fA-F]*) ;; *) eol=$(( 0x$eol_hex )) ;; esac
+
+    if [ "$lt_a" -ge 11 ] || [ "$lt_b" -ge 11 ] || [ "$eol" -ge 3 ]; then
+        EMMC_WEAR_CRITICAL=1
+    else
+        EMMC_WEAR_CRITICAL=0
+    fi
+
+    force_p="$(read_file /sys/module/mmc_core/parameters/force_cmdq)"
+    nocmdq_p="$(read_file /sys/module/sdhci_msm/parameters/nocmdq)"
+    cmdqd_up=0
+    if ps -A 2>/dev/null | grep -q "mmc-cmdqd"; then
+        cmdqd_up=1
+    fi
+
+    if [ "$cmdqd_up" -eq 1 ] && [ "$EMMC_WEAR_CRITICAL" -eq 1 ] && [ "$force_p" = "Y" ]; then
+        EMMC_CMDQ_STATE="forced"
+    elif [ "$cmdqd_up" -eq 1 ]; then
+        EMMC_CMDQ_STATE="active"
+    elif [ "$EMMC_WEAR_CRITICAL" -eq 1 ] && [ "$nocmdq_p" != "Y" ]; then
+        EMMC_CMDQ_STATE="auto-protect"
+    else
+        EMMC_CMDQ_STATE="disabled"
+    fi
+}
+
 status_json() {
     init_dirs
     if [ "${1:-}" = "--refresh" ]; then
@@ -666,6 +712,7 @@ status_json() {
     fi
     evaluate_updates
     get_battery_info
+    get_emmc_info
 
     local whats_new snooze_until last_check notify_id skipped_flag snoozed_flag
     whats_new="$( [ -f "$WHATS_NEW_FILE" ] && cat "$WHATS_NEW_FILE" || parse_whats_new )"
@@ -711,6 +758,11 @@ status_json() {
     printf '  "batteryLevel": %s,\n' "$BAT_LEVEL"
     printf '  "batteryCharging": %s,\n' "$BAT_CHARGING"
     printf '  "batteryTemp": %s,\n' "$BAT_TEMP"
+    printf '  "emmcName": "%s",\n' "$(printf '%s' "$EMMC_NAME" | json_escape)"
+    printf '  "emmcLifeTime": "%s",\n' "$(printf '%s' "$EMMC_LIFE_TIME" | json_escape)"
+    printf '  "emmcPreEol": "%s",\n' "$(printf '%s' "$EMMC_PRE_EOL" | json_escape)"
+    printf '  "emmcWearCritical": %s,\n' "$EMMC_WEAR_CRITICAL"
+    printf '  "emmcCmdqState": "%s",\n' "$(printf '%s' "$EMMC_CMDQ_STATE" | json_escape)"
     printf '  "whatsNew": "%s"\n' "$(printf '%s' "$whats_new" | json_escape)"
     printf '}\n'
 }
@@ -719,6 +771,7 @@ show_status() {
     init_dirs
     evaluate_updates
     get_battery_info
+    get_emmc_info
     local pid
     pid="$(read_file "$PID_FILE")"
     echo "=== A20s Smart Kernel Updater (Notify-Only $(get_installed_module_ver)) ==="
@@ -729,6 +782,7 @@ show_status() {
     echo "Module aktif     : $INSTALLED_MOD_VER (code $INSTALLED_MOD_CODE)"
     echo "Module terbaru   : ${LATEST_MOD_VER:-<tidak ada info>} (code $LATEST_MOD_CODE)"
     echo "Module update    : $([ "$MODULE_UPDATE_AVAIL" -eq 1 ] && echo 'TERSEDIA' || echo 'Up to date')"
+    echo "eMMC             : $EMMC_NAME (life_time=${EMMC_LIFE_TIME:-n/a}, pre_eol=${EMMC_PRE_EOL:-n/a}, cmdq=$EMMC_CMDQ_STATE)"
     echo "Battery          : ${BAT_LEVEL}% (charging=$BAT_CHARGING, temp=${BAT_TEMP}/10 C)"
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         echo "Daemon           : RUNNING (PID $pid)"
